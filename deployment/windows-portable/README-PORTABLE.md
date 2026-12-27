@@ -1,60 +1,68 @@
-# Jellyfin Portable Mode (Windows x64)
+# MyJellyfin Portable (Windows x64)
 
-## How to Enable Portable Mode
-Use **any** of the following next to `jellyfin.exe`:
-- Create an empty marker file named `portable.txt` (or `.portable`) in the same folder as `jellyfin.exe`, **or**
-- Launch with `Start-Jellyfin-Portable.bat` / `Start-Jellyfin-Portable.ps1` (which pass `--portable`), **or**
-- Set the environment variable `JELLYFIN_PORTABLE=true`.
+> **Unofficial Personal Fork:** MyJellyfin is an unofficial personal fork of Jellyfin (`v12.4`). It is **not** affiliated with, endorsed by, or supported by the official Jellyfin team.
 
-Standard CLI flags (`-d`, `-c`, `-C`, `-l`, `-w`, `--ffmpeg`) and `JELLYFIN_*` environment variables always take higher priority than portable defaults.
+## Quick Start (First Run)
+1. Extract this `.zip` to a writable folder on any Windows x64 PC (for example `D:\MyJellyfin-Portable\`). Avoid `C:\Program Files\`.
+2. Double-click **`Start-Jellyfin-Portable.bat`**.
+   - If Windows SmartScreen warns about an unrecognized app, click **More info → Run anyway**.
+   - If Windows Firewall asks for access, allow it on **Private networks** so phones/TVs on your home Wi-Fi can connect.
+3. Open a browser on the PC to **`http://localhost:8096`** and complete the setup wizard.
+   - To connect from your phone or TV on the same Wi-Fi, find your PC's IPv4 address (`ipconfig` in Command Prompt) and enter **`http://YOUR-PC-IP:8096`**.
 
 ## Folder Layout
-All generated user data stays neatly inside `portable\` next to `jellyfin.exe`, separate from replaceable program files:
+Everything personal stays neatly inside **`portable\`**, separate from replaceable program files:
 
 ```text
-Jellyfin-Portable\
-├── jellyfin.exe                 (server executable)
-├── portable.txt                 (optional marker file to auto-enable portable mode)
-├── Start-Jellyfin-Portable.bat  (simple Windows launcher)
-├── Start-Jellyfin-Portable.ps1  (PowerShell launcher)
-├── jellyfin-web\                (web UI assets)
-├── ffmpeg\                      (optional bundled ffmpeg.exe & ffprobe.exe, or ffmpeg\bin\)
-└── portable\                    (ALL your data, safe to keep across upgrades)
-    ├── data\                    (jellyfin.db, backups\, trickplay\)
-    ├── config\                  (system.xml, encoding.xml, database.xml, logging*.json, users\)
-    ├── cache\                   (images\, CACHEDIR.TAG)
-    ├── log\                     (log_*.log)
-    ├── temp\                    (scratch temp files & SQLITE_TMPDIR)
-    ├── transcodes\              (default transcoding temp files)
-    ├── metadata\                (internal metadata & artwork)
-    ├── plugins\                 (installed plugins & plugin configs)
-    └── root\                    (virtual library definitions)
+MyJellyfin-Portable-win-x64\
+├── jellyfin.exe                  (self-contained server executable — no .NET install needed)
+├── portable.txt                  (marker file enabling portable mode automatically)
+├── Start-Jellyfin-Portable.bat   (double-click launcher)
+├── Start-Jellyfin-Portable.ps1   (PowerShell launcher)
+├── Update-Portable-Server.bat    (drag-and-drop safe updater)
+├── Update-Portable-Server.ps1    (PowerShell updater with auto backup cleanup)
+├── jellyfin-web\                 (custom web UI: Emby-style home sections & BookOsd reader)
+├── ffmpeg\                       (bundled portable FFmpeg + FFprobe + license notice)
+└── portable\                     (ALL user data — preserved during updates)
+    ├── data\                     (jellyfin.db, metadata, collections, playlists)
+    ├── config\                   (system.xml, encoding.xml, dynamiccovers.xml, users)
+    ├── cache\                    (image & comic-page caches)
+    ├── log\                      (server logs)
+    ├── temp\                     (scratch temp files)
+    ├── transcodes\               (temporary video transcode chunks)
+    ├── metadata\                 (internal metadata & artwork)
+    ├── plugins\                  (installed plugins)
+    └── root\                     (virtual library definitions)
 ```
 
-Nothing is written to `%LOCALAPPDATA%\jellyfin`, `%PROGRAMDATA%`, or Windows `%TEMP%\jellyfin` when portable mode is active.
+Nothing is written to `%LOCALAPPDATA%\jellyfin`, `%PROGRAMDATA%`, or Windows `%TEMP%\jellyfin`.
 
-## FFmpeg & NVIDIA NVENC
+## Bundled FFmpeg & Hardware Acceleration
+This package includes portable `ffmpeg.exe` and `ffprobe.exe` (FFmpeg 8.1.1 full build by Gyan.dev, licensed under GPL v3 — see `ffmpeg\LICENSE` and `ffmpeg\README.txt`).
 Discovery order in portable mode:
-1. `--ffmpeg` CLI flag or `JELLYFIN_FFMPEG_PATH` environment variable
-2. Local `ffmpeg\ffmpeg.exe` (or `ffmpeg\bin\ffmpeg.exe`) next to `jellyfin.exe`
-3. `<EncoderAppPath>` in `portable\config\encoding.xml` (if the file exists)
+1. `--ffmpeg` CLI flag or `JELLYFIN_FFMPEG_PATH`
+2. Local `ffmpeg\ffmpeg.exe` (or `ffmpeg\bin\ffmpeg.exe`) beside `jellyfin.exe`
+3. `<EncoderAppPath>` in `portable\config\encoding.xml`
 4. System `PATH`
 
-`ffprobe.exe` is automatically resolved next to the selected `ffmpeg.exe`. Compiled-in hardware acceleration (including NVIDIA NVENC when supported by the FFmpeg build and host driver) works normally. If no FFmpeg binary is found, portable mode logs a warning and continues starting up with probing/transcoding disabled until FFmpeg is provided.
+Hardware acceleration (including NVIDIA NVENC when supported by your GPU driver) works automatically.
 
-## Moving the Folder to Another Path or Drive Letter
-- Internal database paths (`BaseItemImageInfos`, `User.ProfileImage`, `BaseItemEntity.Path`, `MediaStreamInfo.Path`) use `%AppDataPath%` / `%MetadataPath%` tokens so they automatically follow the folder after a move.
-- Stale absolute `EncoderAppPath` or `TranscodingTempPath` entries in `portable\config\encoding.xml` trigger a warning and fall back cleanly instead of crashing startup.
-- If an external media library path (for example `D:\Movies`) disappears after moving drives, Jellyfin logs a clear warning at startup and leaves the library entry untouched in the database so you can update the path in the Dashboard.
+## Safe Upgrades & Automatic Backup Cleanup
+1. Download the new release `.zip` and **extract** it to a temporary folder.
+2. **Drag and drop** the extracted new `MyJellyfin-Portable-win-x64` folder onto **`Update-Portable-Server.bat`** inside your existing installation (or run `Update-Portable-Server.ps1 -SourcePackageDir "D:\NewRelease\MyJellyfin-Portable-win-x64"`).
+3. The updater automatically:
+   - Stops your running portable `jellyfin.exe` cleanly.
+   - Backs up **only** `portable\data\` and `portable\config\` into a sibling folder `..\MyJellyfin-Backups\backup-YYYYMMDD-HHMMSS\` (never copying your Movies, TV, or Books folders).
+   - Replaces **only** program files (binaries, `jellyfin-web\`, `ffmpeg\`, launchers, READMEs) while leaving `portable\` untouched.
+   - Restarts the server and checks `http://localhost:8096/System/Info/Public`.
+   - **Only after the health check passes**, deletes older dated backups — keeping the **1** most recent backup by default (`-KeepBackups 0` deletes all old backups after a healthy start).
+   - If the health check fails, **all backups are kept untouched** and a rollback warning is shown.
 
-## Startup Modes (`--mode`)
-- `MediaServer` (default): starts the full server.
-- `SeedSystem`: initializes and seeds the SQLite database inside `portable\data\jellyfin.db`, then exits cleanly.
-- `MigrateSystem`: applies pending database migrations inside `portable\data\jellyfin.db`, then exits cleanly.
+## Moving the Folder
+You can move the entire `MyJellyfin-Portable-win-x64` folder to another drive or PC safely. Internal database paths use `%AppDataPath%` / `%MetadataPath%` tokens. If an external media folder (for example `D:\Movies`) moves to a different drive letter, Jellyfin logs a clear warning so you can update the library path in the Dashboard.
 
-## Safe Upgrades & Rollbacks
-1. **Stop Jellyfin completely.**
-2. **Back up `portable\`** (copy the folder somewhere safe before upgrading).
-3. Replace the program files **outside** `portable\` (`jellyfin.exe`, DLLs, `jellyfin-web\`, and optionally `ffmpeg\`). Do **not** delete `portable\`.
-4. Start Jellyfin again; new migrations run automatically on startup.
-5. **To roll back:** stop Jellyfin, restore the previous program files **and** restore your backed-up `portable\` copy (especially `portable\data\jellyfin.db`). Never downgrade binaries against a newer migrated database without restoring the backup.
+## License
+- Jellyfin / MyJellyfin Server: GPL-2.0-or-later
+- Jellyfin Web: GPL-2.0-or-later
+- FFmpeg: GPL v3 (see `ffmpeg\LICENSE`)
+- Releases & source code: `https://github.com/G4LV4N/jellyfin/releases`

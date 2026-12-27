@@ -282,3 +282,15 @@ mono_crash.*.json
 # Devcontainer temp files
 .devcontainer/devcontainer-lock.json
 dotnet/
+
+# MyJellyfin release packaging & secrets
+*.jks
+*.keystore
+*.pfx
+*.p12
+signing.properties
+local.properties
+release-package/
+releases/
+*.apk
+*.zip

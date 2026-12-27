@@ -186,10 +186,52 @@ namespace MediaBrowser.MediaEncoding.Encoder
                 return true;
             }
 
-            // 1) Check if the --ffmpeg CLI switch has been given
+            // 1) Check if the --ffmpeg CLI switch or env var has been given (always highest priority)
             var ffmpegPath = _startupOptionFFmpegPath;
             string ffmpegPathSetMethodText = "command line or environment variable";
-            if (string.IsNullOrEmpty(ffmpegPath))
+            var validated = false;
+
+            if (!string.IsNullOrEmpty(ffmpegPath))
+            {
+                validated = ValidatePath(ffmpegPath);
+            }
+            else if (PortableMode.IsActive)
+            {
+                // Portable discovery order: local ffmpeg\ folder -> encoding.xml (if present) -> system $PATH
+                var localPath = PortableMode.FindLocalFFmpegPath();
+                if (!string.IsNullOrEmpty(localPath))
+                {
+                    ffmpegPath = localPath;
+                    ffmpegPathSetMethodText = "portable local ffmpeg folder";
+                    validated = ValidatePath(ffmpegPath);
+                }
+
+                if (!validated)
+                {
+                    var configuredPath = _configurationManager.GetEncodingOptions().EncoderAppPath;
+                    if (!string.IsNullOrEmpty(configuredPath))
+                    {
+                        if (!Path.IsPathRooted(configuredPath) || File.Exists(configuredPath))
+                        {
+                            ffmpegPath = configuredPath;
+                            ffmpegPathSetMethodText = "encoding.xml config file";
+                            validated = ValidatePath(ffmpegPath);
+                        }
+                        else
+                        {
+                            _logger.LogWarning("Portable mode: ignoring stale FFmpeg path '{Path}' from encoding.xml because it does not exist", configuredPath);
+                        }
+                    }
+                }
+
+                if (!validated)
+                {
+                    ffmpegPath = "ffmpeg";
+                    ffmpegPathSetMethodText = "system $PATH";
+                    validated = ValidatePath(ffmpegPath);
+                }
+            }
+            else
             {
                 // 2) Custom path stored in config/encoding xml file under tag <EncoderAppPath> should be used as a fallback
                 ffmpegPath = _configurationManager.GetEncodingOptions().EncoderAppPath;
@@ -200,11 +242,14 @@ namespace MediaBrowser.MediaEncoding.Encoder
                     ffmpegPath = "ffmpeg";
                     ffmpegPathSetMethodText = "system $PATH";
                 }
+
+                validated = ValidatePath(ffmpegPath);
             }
 
-            if (!ValidatePath(ffmpegPath))
+            if (!validated)
             {
                 _ffmpegPath = null;
+                _ffprobePath = null;
                 _logger.LogError("FFmpeg: Path set by {FfmpegPathSetMethodText} is invalid", ffmpegPathSetMethodText);
                 return false;
             }
@@ -521,6 +566,11 @@ namespace MediaBrowser.MediaEncoding.Encoder
 
             args = string.Format(CultureInfo.InvariantCulture, args, probeSizeArgument, inputPath, _threads).Trim();
 
+            if (string.IsNullOrEmpty(_ffprobePath))
+            {
+                throw new FfmpegException("FFprobe is not available because no valid FFmpeg executable was found.");
+            }
+
             var process = new Process
             {
                 StartInfo = new ProcessStartInfo
@@ -778,6 +828,11 @@ namespace MediaBrowser.MediaEncoding.Encoder
                 {
                     args = "-f " + inputFormat + " " + args;
                 }
+            }
+
+            if (string.IsNullOrEmpty(_ffmpegPath))
+            {
+                throw new FfmpegException("FFmpeg is not available because no valid FFmpeg executable was found.");
             }
 
             var process = new Process
@@ -1040,6 +1095,11 @@ namespace MediaBrowser.MediaEncoding.Encoder
                 outputPath);
 
             // Start ffmpeg process
+            if (string.IsNullOrEmpty(_ffmpegPath))
+            {
+                throw new FfmpegException("FFmpeg is not available because no valid FFmpeg executable was found.");
+            }
+
             var process = new Process
             {
                 StartInfo = new ProcessStartInfo

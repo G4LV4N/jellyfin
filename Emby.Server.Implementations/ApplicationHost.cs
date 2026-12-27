@@ -430,7 +430,19 @@ namespace Emby.Server.Implementations
 
             if (!ffmpegValid)
             {
-                throw new FfmpegException("Failed to find valid ffmpeg");
+                if (PortableMode.IsActive)
+                {
+                    var expectedDir = Path.Combine(
+                        PortableMode.BaseDirectory ?? AppContext.BaseDirectory,
+                        PortableMode.FFmpegFolderName);
+                    Logger.LogWarning(
+                        "Portable mode: no valid FFmpeg executable was found. Server startup will continue, but media probing and transcoding are unavailable until FFmpeg is placed in '{FfmpegDir}' or configured via --ffmpeg / JELLYFIN_FFMPEG_PATH.",
+                        expectedDir);
+                }
+                else
+                {
+                    throw new FfmpegException("Failed to find valid ffmpeg");
+                }
             }
 
             Logger.LogInformation("ServerId: {ServerId}", SystemId);

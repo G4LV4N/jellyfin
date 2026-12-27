@@ -81,6 +81,12 @@ namespace Jellyfin.Server
         public string? RestoreArchive { get; set; }
 
         /// <summary>
+        /// Gets or sets a value indicating whether to enable portable mode with defaults under a local portable folder.
+        /// </summary>
+        [Option("portable", Required = false, HelpText = "Enable portable mode, storing data, config, cache, logs, temp, and transcodes relative to the executable directory.")]
+        public bool Portable { get; set; }
+
+        /// <summary>
         /// Gets or sets the mode of operation the server should perform when started.
         /// Defaults to: <see cref="StartupMode.MediaServer"/>.
         /// </summary>

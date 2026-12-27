@@ -30,9 +30,20 @@ namespace MediaBrowser.Common.Configuration
         {
             // Get the configured path and fall back to a default
             var transcodingTempPath = configurationManager.GetEncodingOptions().TranscodingTempPath;
+            if (!string.IsNullOrEmpty(transcodingTempPath)
+                && PortableMode.IsActive
+                && Path.IsPathRooted(transcodingTempPath)
+                && !Directory.Exists(transcodingTempPath))
+            {
+                // Ignore stale absolute paths left behind after moving the portable folder or drive letter
+                transcodingTempPath = null;
+            }
+
             if (string.IsNullOrEmpty(transcodingTempPath))
             {
-                transcodingTempPath = Path.Combine(configurationManager.CommonApplicationPaths.CachePath, "transcodes");
+                transcodingTempPath = PortableMode.IsActive && !string.IsNullOrEmpty(PortableMode.TranscodeDirectory)
+                    ? PortableMode.TranscodeDirectory
+                    : Path.Combine(configurationManager.CommonApplicationPaths.CachePath, "transcodes");
             }
 
             configurationManager.CommonApplicationPaths.CreateAndCheckMarker(transcodingTempPath, "transcode", true);

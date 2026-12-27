@@ -57,6 +57,7 @@ public static class StartupHelpers
         logger.LogInformation("64-Bit Process: {Is64Bit}", Environment.Is64BitProcess);
         logger.LogInformation("User Interactive: {IsUserInteractive}", Environment.UserInteractive);
         logger.LogInformation("Processor count: {ProcessorCount}", Environment.ProcessorCount);
+        logger.LogInformation("Portable mode: {IsPortable}", PortableMode.IsActive);
         logger.LogInformation("Program data path: {ProgramDataPath}", appPaths.ProgramDataPath);
         logger.LogInformation("Log directory path: {LogDirectoryPath}", appPaths.LogDirectoryPath);
         logger.LogInformation("Config directory path: {ConfigurationDirectoryPath}", appPaths.ConfigurationDirectoryPath);
@@ -74,15 +75,27 @@ public static class StartupHelpers
     /// is followed.
     /// </summary>
     /// <param name="options">The <see cref="StartupOptions" /> for this instance.</param>
+    /// <param name="baseDirectory">Optional override for the executable base directory (defaults to <see cref="AppContext.BaseDirectory"/>).</param>
     /// <returns><see cref="ServerApplicationPaths" />.</returns>
-    public static ServerApplicationPaths CreateApplicationPaths(StartupOptions options)
+    public static ServerApplicationPaths CreateApplicationPaths(StartupOptions options, string? baseDirectory = null)
     {
+        var effectiveBaseDir = string.IsNullOrWhiteSpace(baseDirectory)
+            ? AppContext.BaseDirectory
+            : Path.GetFullPath(baseDirectory);
+
+        PortablePaths? portablePaths = null;
+        if (PortableMode.ShouldEnable(options.Portable, effectiveBaseDir))
+        {
+            portablePaths = PortableMode.Configure(effectiveBaseDir);
+        }
+
         // LocalApplicationData
         // Windows: %LocalAppData%
         // macOS: NSApplicationSupportDirectory
         // UNIX: $XDG_DATA_HOME
         var dataDir = options.DataDir
             ?? Environment.GetEnvironmentVariable("JELLYFIN_DATA_DIR")
+            ?? portablePaths?.DataRoot
             ?? Path.Join(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.DoNotVerify),
                 "jellyfin");
@@ -91,7 +104,8 @@ public static class StartupHelpers
         if (configDir is null)
         {
             configDir = Path.Join(dataDir, "config");
-            if (options.DataDir is null
+            if (portablePaths is null
+                && options.DataDir is null
                 && !Directory.Exists(configDir)
                 && !OperatingSystem.IsWindows()
                 && !OperatingSystem.IsMacOS())
@@ -106,7 +120,7 @@ public static class StartupHelpers
         var cacheDir = options.CacheDir ?? Environment.GetEnvironmentVariable("JELLYFIN_CACHE_DIR");
         if (cacheDir is null)
         {
-            if (OperatingSystem.IsWindows() || OperatingSystem.IsMacOS())
+            if (portablePaths is not null || OperatingSystem.IsWindows() || OperatingSystem.IsMacOS())
             {
                 cacheDir = Path.Join(dataDir, "cache");
             }
@@ -119,7 +133,7 @@ public static class StartupHelpers
         var webDir = options.WebDir ?? Environment.GetEnvironmentVariable("JELLYFIN_WEB_DIR");
         if (webDir is null)
         {
-            webDir = Path.Join(AppContext.BaseDirectory, "jellyfin-web");
+            webDir = portablePaths?.WebDir ?? Path.Join(effectiveBaseDir, "jellyfin-web");
         }
 
         var logDir = options.LogDir ?? Environment.GetEnvironmentVariable("JELLYFIN_LOG_DIR");
@@ -135,6 +149,12 @@ public static class StartupHelpers
         cacheDir = Path.GetFullPath(cacheDir);
         webDir = Path.GetFullPath(webDir);
 
+        string? tempDir = null;
+        if (portablePaths is not null)
+        {
+            tempDir = Path.GetFullPath(portablePaths.TempDir);
+        }
+
         // Ensure the main folders exist before we continue
         try
         {
@@ -142,6 +162,15 @@ public static class StartupHelpers
             Directory.CreateDirectory(logDir);
             Directory.CreateDirectory(configDir);
             Directory.CreateDirectory(cacheDir);
+            if (tempDir is not null)
+            {
+                PortableModeHelper.ApplyTempEnvironment(tempDir);
+            }
+
+            if (portablePaths is not null)
+            {
+                Directory.CreateDirectory(portablePaths.TranscodeDir);
+            }
         }
         catch (IOException ex)
         {
@@ -150,7 +179,7 @@ public static class StartupHelpers
             Environment.Exit(1);
         }
 
-        return new ServerApplicationPaths(dataDir, logDir, configDir, cacheDir, webDir);
+        return new ServerApplicationPaths(dataDir, logDir, configDir, cacheDir, webDir, tempDir);
     }
 
     private static string GetXdgCacheHome()

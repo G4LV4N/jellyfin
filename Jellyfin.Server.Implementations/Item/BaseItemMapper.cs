@@ -389,7 +389,7 @@ public static class BaseItemMapper
 
         if (dto.ImageInfos is not null)
         {
-            entity.Images = dto.ImageInfos.Select(f => MapImageToEntity(dto.Id, f)).ToArray();
+            entity.Images = dto.ImageInfos.Select(f => MapImageToEntity(dto.Id, f, appHost)).ToArray();
         }
 
         if (dto is Trailer trailer)
@@ -446,14 +446,15 @@ public static class BaseItemMapper
     /// </summary>
     /// <param name="baseItemId">The parent item ID.</param>
     /// <param name="e">The image info to map.</param>
+    /// <param name="appHost">Optional application host used to tokenize internal paths for portability.</param>
     /// <returns>The mapped database entity.</returns>
-    public static BaseItemImageInfo MapImageToEntity(Guid baseItemId, ItemImageInfo e)
+    public static BaseItemImageInfo MapImageToEntity(Guid baseItemId, ItemImageInfo e, IServerApplicationHost? appHost = null)
     {
         return new BaseItemImageInfo()
         {
             ItemId = baseItemId,
             Id = Guid.NewGuid(),
-            Path = e.Path,
+            Path = appHost?.ReverseVirtualPath(e.Path) ?? e.Path,
             Blurhash = e.BlurHash is null ? null : Encoding.UTF8.GetBytes(e.BlurHash),
             DateModified = e.DateModified,
             Height = e.Height,

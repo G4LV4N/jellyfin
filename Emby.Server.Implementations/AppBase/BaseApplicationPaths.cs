@@ -21,12 +21,14 @@ namespace Emby.Server.Implementations.AppBase
         /// <param name="configurationDirectoryPath">The configuration directory path.</param>
         /// <param name="cacheDirectoryPath">The cache directory path.</param>
         /// <param name="webDirectoryPath">The web directory path.</param>
+        /// <param name="tempDirectoryPath">Optional override for the temporary scratch directory (used by portable mode).</param>
         protected BaseApplicationPaths(
             string programDataPath,
             string logDirectoryPath,
             string configurationDirectoryPath,
             string cacheDirectoryPath,
-            string webDirectoryPath)
+            string webDirectoryPath,
+            string? tempDirectoryPath = null)
         {
             ProgramDataPath = programDataPath;
             LogDirectoryPath = logDirectoryPath;
@@ -34,6 +36,9 @@ namespace Emby.Server.Implementations.AppBase
             CachePath = cacheDirectoryPath;
             WebPath = webDirectoryPath;
             DataPath = Directory.CreateDirectory(Path.Combine(ProgramDataPath, "data")).FullName;
+            TempDirectory = string.IsNullOrWhiteSpace(tempDirectoryPath)
+                ? Path.Join(Path.GetTempPath(), "jellyfin")
+                : tempDirectoryPath;
         }
 
         /// <inheritdoc/>
@@ -73,7 +78,7 @@ namespace Emby.Server.Implementations.AppBase
         public string CachePath { get; set; }
 
         /// <inheritdoc/>
-        public string TempDirectory => Path.Join(Path.GetTempPath(), "jellyfin");
+        public string TempDirectory { get; }
 
         /// <inheritdoc />
         public string TrickplayPath => Path.Combine(DataPath, "trickplay");

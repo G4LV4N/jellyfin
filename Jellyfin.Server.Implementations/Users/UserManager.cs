@@ -17,8 +17,10 @@ using Jellyfin.Database.Implementations.Entities;
 using Jellyfin.Database.Implementations.Enums;
 using Jellyfin.Extensions;
 using MediaBrowser.Common;
+using MediaBrowser.Common.Configuration;
 using MediaBrowser.Common.Extensions;
 using MediaBrowser.Common.Net;
+using MediaBrowser.Controller;
 using MediaBrowser.Controller.Authentication;
 using MediaBrowser.Controller.Configuration;
 using MediaBrowser.Controller.Drawing;
@@ -99,8 +101,13 @@ namespace Jellyfin.Server.Implementations.Users
         public IEnumerable<User> GetUsers()
         {
             using var dbContext = _dbProvider.CreateDbContext();
-            return UserQuery(dbContext)
-                .ToArray();
+            var users = UserQuery(dbContext).ToArray();
+            foreach (var user in users)
+            {
+                ExpandProfileImage(user);
+            }
+
+            return users;
         }
 
         /// <inheritdoc/>
@@ -128,8 +135,8 @@ namespace Jellyfin.Server.Implementations.Users
             }
 
             using var dbContext = _dbProvider.CreateDbContext();
-            return UserQuery(dbContext)
-                .FirstOrDefault(user => user.Id == id);
+            return ExpandProfileImage(UserQuery(dbContext)
+                .FirstOrDefault(user => user.Id == id));
         }
 
         private static IQueryable<User> UserQuery(JellyfinDbContext dbContext)
@@ -147,7 +154,7 @@ namespace Jellyfin.Server.Implementations.Users
         public User? GetFirstUser()
         {
             using var dbContext = _dbProvider.CreateDbContext();
-            return UserQuery(dbContext).FirstOrDefault();
+            return ExpandProfileImage(UserQuery(dbContext).FirstOrDefault());
         }
 
         /// <inheritdoc/>
@@ -160,8 +167,8 @@ namespace Jellyfin.Server.Implementations.Users
 
             using var dbContext = _dbProvider.CreateDbContext();
 #pragma warning disable CA1862 // Use the 'StringComparison' method overloads to perform case-insensitive string comparisons
-            return UserQuery(dbContext)
-                .FirstOrDefault(u => u.NormalizedUsername == name.ToUpperInvariant());
+            return ExpandProfileImage(UserQuery(dbContext)
+                .FirstOrDefault(u => u.NormalizedUsername == name.ToUpperInvariant()));
 #pragma warning restore CA1862 // Use the 'StringComparison' method overloads to perform case-insensitive string comparisons
         }
 
@@ -244,14 +251,14 @@ namespace Jellyfin.Server.Implementations.Users
                     }
                     else if (dbUser.ProfileImage is null)
                     {
-                        dbUser.ProfileImage = new Jellyfin.Database.Implementations.Entities.ImageInfo(user.ProfileImage.Path)
+                        dbUser.ProfileImage = new Jellyfin.Database.Implementations.Entities.ImageInfo(ReverseProfileImagePath(user.ProfileImage.Path))
                         {
                             LastModified = user.ProfileImage.LastModified
                         };
                     }
                     else
                     {
-                        dbUser.ProfileImage.Path = user.ProfileImage.Path;
+                        dbUser.ProfileImage.Path = ReverseProfileImagePath(user.ProfileImage.Path);
                         dbUser.ProfileImage.LastModified = user.ProfileImage.LastModified;
                     }
 
@@ -1113,6 +1120,25 @@ namespace Jellyfin.Server.Implementations.Users
             {
                 _userLock.Dispose();
             }
+        }
+
+        private User? ExpandProfileImage(User? user)
+        {
+            if (user?.ProfileImage is not null && !string.IsNullOrEmpty(user.ProfileImage.Path))
+            {
+                user.ProfileImage.Path = _appHost is IServerApplicationHost serverAppHost
+                    ? serverAppHost.ExpandVirtualPath(user.ProfileImage.Path)
+                    : PortableMode.ExpandDataPath(user.ProfileImage.Path, _serverConfigurationManager.ApplicationPaths);
+            }
+
+            return user;
+        }
+
+        private string ReverseProfileImagePath(string path)
+        {
+            return _appHost is IServerApplicationHost serverAppHost
+                ? serverAppHost.ReverseVirtualPath(path)
+                : PortableMode.ReverseDataPath(path, _serverConfigurationManager.ApplicationPaths);
         }
 
         internal sealed class LockHelper : IDisposable

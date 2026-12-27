@@ -196,6 +196,7 @@ namespace Jellyfin.Server
                  * Initialize the transcode path marker so we avoid starting Jellyfin in a broken state.
                  * This should really be a part of IApplicationPaths but this path is configured differently.
                  */
+                PortableModeHelper.WarnOnStaleEncodingPaths(appHost.ConfigurationManager, _logger);
                 _ = appHost.ConfigurationManager.GetTranscodePath();
 
                 // Re-use the host service provider in the app host since ASP.NET doesn't allow a custom service collection.
@@ -221,6 +222,11 @@ namespace Jellyfin.Server
                 SetupServer.ReportActivity(StartupActivity.InitializingServices);
                 await appHost.InitializeServices(startupConfig).ConfigureAwait(false);
                 _appHost = appHost;
+
+                if (PortableMode.IsActive)
+                {
+                    PortableModeHelper.CheckMediaLibraryPaths(appPaths, _logger);
+                }
 
                 _optimizeDatabaseAfterMigration |= await jellyfinMigrationService.MigrateStepAsync(JellyfinMigrationStageTypes.AppInitialisation, appHost.ServiceProvider).ConfigureAwait(false);
                 await jellyfinMigrationService.CleanupSystemAfterMigration(_logger).ConfigureAwait(false);

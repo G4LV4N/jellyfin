@@ -134,8 +134,28 @@ public sealed class DisplayPreferencesManager : IDisplayPreferencesManager
     public void UpdateDisplayPreferences(DisplayPreferences displayPreferences)
     {
         using var dbContext = _dbContextFactory.CreateDbContext();
+        using var transaction = dbContext.Database.BeginTransaction();
+        if (displayPreferences.Id > 0)
+        {
+            var keepIds = displayPreferences.HomeSections
+                .Where(hs => hs.Id > 0)
+                .Select(hs => hs.Id)
+                .ToArray();
+
+            var staleSections = dbContext.Set<HomeSection>()
+                .Where(hs => hs.DisplayPreferencesId == displayPreferences.Id);
+
+            if (keepIds.Length > 0)
+            {
+                staleSections = staleSections.Where(hs => !keepIds.Contains(hs.Id));
+            }
+
+            staleSections.ExecuteDelete();
+        }
+
         dbContext.DisplayPreferences.Attach(displayPreferences).State = EntityState.Modified;
         dbContext.SaveChanges();
+        transaction.Commit();
     }
 
     /// <inheritdoc/>

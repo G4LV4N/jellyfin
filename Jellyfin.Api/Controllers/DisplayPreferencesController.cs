@@ -90,10 +90,20 @@ public class DisplayPreferencesController : BaseJellyfinApiController
         dto.CustomPrefs["tvhome"] = displayPreferences.TvHome;
         dto.CustomPrefs["dashboardTheme"] = displayPreferences.DashboardTheme;
 
-        // Load all custom display preferences
+        // Load all custom display preferences (including custom homesection overrides and genre metadata)
         var customDisplayPreferences = _displayPreferencesManager.ListCustomItemDisplayPreferences(displayPreferences.UserId, itemId, displayPreferences.Client);
         foreach (var (key, value) in customDisplayPreferences)
         {
+            if (key.StartsWith("customHomeSection", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(value))
+            {
+                var orderSuffix = key.AsSpan().Slice("customHomeSection".Length);
+                if (int.TryParse(orderSuffix, NumberStyles.None, CultureInfo.InvariantCulture, out var customOrder))
+                {
+                    dto.CustomPrefs["homesection" + customOrder] = value;
+                    continue;
+                }
+            }
+
             dto.CustomPrefs.TryAdd(key, value);
         }
 
@@ -178,16 +188,50 @@ public class DisplayPreferencesController : BaseJellyfinApiController
 
         existingDisplayPreferences.HomeSections.Clear();
 
-        foreach (var key in displayPreferences.CustomPrefs.Keys.Where(key => key.StartsWith("homesection", StringComparison.OrdinalIgnoreCase)))
+        // Clear any previously saved custom home section overrides so slots reset cleanly
+        foreach (var existingCustomKey in displayPreferences.CustomPrefs.Keys
+            .Where(k => k.StartsWith("customHomeSection", StringComparison.OrdinalIgnoreCase))
+            .ToList())
         {
-            var order = int.Parse(key.AsSpan().Slice("homesection".Length), CultureInfo.InvariantCulture);
-            if (!Enum.TryParse<HomeSectionType>(displayPreferences.CustomPrefs[key], true, out var type))
+            displayPreferences.CustomPrefs.Remove(existingCustomKey);
+        }
+
+        var customHomeSectionOverrides = new System.Collections.Generic.Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var key in displayPreferences.CustomPrefs.Keys
+            .Where(key => key.StartsWith("homesection", StringComparison.OrdinalIgnoreCase))
+            .ToList())
+        {
+            var suffix = key.AsSpan().Slice("homesection".Length);
+            if (!int.TryParse(suffix, NumberStyles.None, CultureInfo.InvariantCulture, out var order))
             {
-                type = order < 8 ? defaults[order] : HomeSectionType.None;
+                // Keep auxiliary keys like homesection0-genre, homesection0-media, homesection0-sort, homesection0-title
+                continue;
+            }
+
+            var rawValue = displayPreferences.CustomPrefs[key];
+            if (Enum.TryParse<HomeSectionType>(rawValue, true, out var type))
+            {
+                existingDisplayPreferences.HomeSections.Add(new HomeSection { Order = order, Type = type });
+            }
+            else if (!string.IsNullOrWhiteSpace(rawValue))
+            {
+                // Store custom section kinds (e.g. recentlyreleasedmovies, favorites, collections, playlists, genre)
+                // inside CustomPrefs so DB schema & mobile apps stay 100% compatible with upstream 12.4.
+                existingDisplayPreferences.HomeSections.Add(new HomeSection { Order = order, Type = HomeSectionType.None });
+                customHomeSectionOverrides["customHomeSection" + order] = rawValue.Trim().ToLowerInvariant();
+            }
+            else
+            {
+                existingDisplayPreferences.HomeSections.Add(new HomeSection { Order = order, Type = order < 8 ? defaults[order] : HomeSectionType.None });
             }
 
             displayPreferences.CustomPrefs.Remove(key);
-            existingDisplayPreferences.HomeSections.Add(new HomeSection { Order = order, Type = type });
+        }
+
+        foreach (var (overrideKey, overrideValue) in customHomeSectionOverrides)
+        {
+            displayPreferences.CustomPrefs[overrideKey] = overrideValue;
         }
 
         foreach (var key in displayPreferences.CustomPrefs.Keys.Where(key => key.StartsWith("landing-", StringComparison.OrdinalIgnoreCase)))

@@ -124,6 +124,7 @@ namespace MediaBrowser.Model.Net
             new("audio/dsp", ".dsp"),
             new("audio/flac", ".flac"),
             new("audio/m4b", ".m4b"),
+            new("audio/mpeg", ".mp3"),
             new("audio/vorbis", ".vorbis"),
             new("audio/x-ape", ".ape"),
             new("audio/xsp", ".xsp"),

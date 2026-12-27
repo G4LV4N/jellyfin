@@ -663,14 +663,32 @@ public class LibraryController : BaseJellyfinApiController
     /// </summary>
     /// <param name="itemId">The item id.</param>
     /// <response code="200">Media downloaded.</response>
-    /// <response code="404">Item not found.</response>
+    /// <response code="206">Partial media content returned for byte-range resume.</response>
+    /// <response code="400">Item type does not support downloading.</response>
+    /// <response code="403">User does not have permission to download content.</response>
+    /// <response code="404">Item or underlying file not found.</response>
     /// <returns>A <see cref="FileResult"/> containing the media stream.</returns>
-    /// <exception cref="ArgumentException">User can't download or item can't be downloaded.</exception>
     [HttpGet("Items/{itemId}/Download")]
+    [HttpHead("Items/{itemId}/Download", Name = "HeadDownload")]
     [Authorize(Policy = Policies.Download)]
     [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status206PartialContent)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
-    [ProducesFile("video/*", "audio/*")]
+    [ProducesFile(
+        "video/*",
+        "audio/*",
+        "image/*",
+        "application/epub+zip",
+        "application/pdf",
+        "application/vnd.comicbook+zip",
+        "application/vnd.comicbook-rar",
+        "application/x-cb7",
+        "application/x-cbt",
+        "application/x-mobipocket-ebook",
+        "application/vnd.amazon.ebook",
+        "application/octet-stream")]
     public async Task<ActionResult> GetDownload([FromRoute, Required] Guid itemId)
     {
         var userId = User.GetUserId();
@@ -683,28 +701,20 @@ public class LibraryController : BaseJellyfinApiController
             return NotFound();
         }
 
-        if (user is not null)
+        if (!item.CanDownload())
         {
-            if (!item.CanDownload(user))
-            {
-                throw new ArgumentException("Item does not support downloading");
-            }
-        }
-        else
-        {
-            if (!item.CanDownload())
-            {
-                throw new ArgumentException("Item does not support downloading");
-            }
+            return BadRequest("Item does not support downloading.");
         }
 
-        if (user is not null)
+        if (user is not null && !item.IsAuthorizedToDownload(user))
         {
-            await LogDownloadAsync(item, user).ConfigureAwait(false);
+            return Forbid();
         }
 
-        // Quotes are valid in linux. They'll possibly cause issues here.
-        var filename = Path.GetFileName(item.Path)?.Replace("\"", string.Empty, StringComparison.Ordinal);
+        if (string.IsNullOrWhiteSpace(item.Path))
+        {
+            return NotFound();
+        }
 
         var filePath = item.Path;
         if (item.IsFileProtocol)
@@ -717,7 +727,25 @@ public class LibraryController : BaseJellyfinApiController
             }
         }
 
-        return PhysicalFile(filePath, MimeTypes.GetMimeType(filePath), filename, true);
+        if (!System.IO.File.Exists(filePath))
+        {
+            return NotFound();
+        }
+
+        var isHeadRequest = HttpMethods.IsHead(Request.Method);
+        var isRangeResume = Request.Headers.ContainsKey(Microsoft.Net.Http.Headers.HeaderNames.Range);
+        if (user is not null && !isHeadRequest && !isRangeResume)
+        {
+            await LogDownloadAsync(item, user).ConfigureAwait(false);
+        }
+
+        var contentType = MimeTypes.GetMimeType(filePath);
+        var filename = DownloadResponseHelper.SanitizeDownloadFileName(item.Path, item.Name, contentType);
+        var fileInfo = new FileInfo(filePath);
+        var lastModified = new DateTimeOffset(fileInfo.LastWriteTimeUtc, TimeSpan.Zero);
+        var entityTag = DownloadResponseHelper.CreateFileETag(fileInfo);
+
+        return PhysicalFile(filePath, contentType, filename, lastModified, entityTag, enableRangeProcessing: true);
     }
 
     /// <summary>

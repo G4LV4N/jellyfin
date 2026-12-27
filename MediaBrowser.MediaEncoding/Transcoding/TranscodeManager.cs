@@ -636,6 +636,18 @@ public sealed class TranscodeManager : ITranscodeManager, IDisposable
         {
             _sessionManager.ClearTranscodingInfo(state.Request.DeviceId);
         }
+
+        if (type == TranscodingJobType.Progressive && !string.IsNullOrWhiteSpace(path) && File.Exists(path))
+        {
+            try
+            {
+                _fileSystem.DeleteFile(path);
+            }
+            catch (IOException ex)
+            {
+                _logger.LogDebug(ex, "Could not delete partial progressive transcode file {Path} after failed start.", path);
+            }
+        }
     }
 
     private void OnFfMpegProcessExited(Process process, TranscodingJob job, StreamState state)

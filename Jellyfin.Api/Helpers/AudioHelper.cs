@@ -82,76 +82,89 @@ public class AudioHelper
 
         bool isHeadRequest = _httpContextAccessor.HttpContext.Request.Method == System.Net.WebRequestMethods.Http.Head;
 
-        // CTS lifecycle is managed internally.
+        // CTS lifecycle is managed internally (transferred to GetTranscodedFile on the transcode path).
         var cancellationTokenSource = new CancellationTokenSource();
+        var transferOwnership = false;
+        StreamState? state = null;
+        try
+        {
+            state = await StreamingHelpers.GetStreamingState(
+                    streamingRequest,
+                    _httpContextAccessor.HttpContext,
+                    _mediaSourceManager,
+                    _userManager,
+                    _libraryManager,
+                    _serverConfigurationManager,
+                    _mediaEncoder,
+                    _encodingHelper,
+                    _transcodeManager,
+                    transcodingJobType,
+                    cancellationTokenSource.Token)
+                .ConfigureAwait(false);
 
-        using var state = await StreamingHelpers.GetStreamingState(
-                streamingRequest,
+            if (streamingRequest.Static && state.DirectStreamProvider is not null)
+            {
+                var liveStreamInfo = _mediaSourceManager.GetLiveStreamInfo(streamingRequest.LiveStreamId);
+                if (liveStreamInfo is null)
+                {
+                    throw new FileNotFoundException();
+                }
+
+                var liveStream = new ProgressiveFileStream(liveStreamInfo.GetStream());
+                // TODO (moved from MediaBrowser.Api): Don't hardcode contentType
+                return new FileStreamResult(liveStream, MimeTypes.GetMimeType("file.ts"));
+            }
+
+            // Static remote stream
+            if (streamingRequest.Static && state.InputProtocol == MediaProtocol.Http)
+            {
+                var httpClient = _httpClientFactory.CreateClient(NamedClient.Default);
+                return await FileStreamResponseHelpers.GetStaticRemoteStreamResult(state, httpClient, _httpContextAccessor.HttpContext).ConfigureAwait(false);
+            }
+
+            if (streamingRequest.Static && state.InputProtocol != MediaProtocol.File)
+            {
+                return new BadRequestObjectResult($"Input protocol {state.InputProtocol} cannot be streamed statically");
+            }
+
+            var outputPath = state.OutputFilePath;
+
+            // Static stream
+            if (streamingRequest.Static)
+            {
+                var contentType = state.GetMimeType("." + state.OutputContainer, false) ?? state.GetMimeType(state.MediaPath);
+
+                if (state.MediaSource.IsInfiniteStream)
+                {
+                    var stream = new ProgressiveFileStream(state.MediaPath, null, _transcodeManager);
+                    return new FileStreamResult(stream, contentType);
+                }
+
+                return FileStreamResponseHelpers.GetStaticFileResult(
+                    state.MediaPath,
+                    contentType);
+            }
+
+            // Need to start ffmpeg (because media can't be returned directly)
+            var encodingOptions = _serverConfigurationManager.GetEncodingOptions();
+            var ffmpegCommandLineArguments = _encodingHelper.GetProgressiveAudioFullCommandLine(state, encodingOptions, outputPath);
+            transferOwnership = true;
+            return await FileStreamResponseHelpers.GetTranscodedFile(
+                state,
+                isHeadRequest,
                 _httpContextAccessor.HttpContext,
-                _mediaSourceManager,
-                _userManager,
-                _libraryManager,
-                _serverConfigurationManager,
-                _mediaEncoder,
-                _encodingHelper,
                 _transcodeManager,
+                ffmpegCommandLineArguments,
                 transcodingJobType,
-                cancellationTokenSource.Token)
-            .ConfigureAwait(false);
-
-        if (streamingRequest.Static && state.DirectStreamProvider is not null)
+                cancellationTokenSource).ConfigureAwait(false);
+        }
+        finally
         {
-            var liveStreamInfo = _mediaSourceManager.GetLiveStreamInfo(streamingRequest.LiveStreamId);
-            if (liveStreamInfo is null)
+            if (!transferOwnership)
             {
-                throw new FileNotFoundException();
+                state?.Dispose();
+                cancellationTokenSource.Dispose();
             }
-
-            var liveStream = new ProgressiveFileStream(liveStreamInfo.GetStream());
-            // TODO (moved from MediaBrowser.Api): Don't hardcode contentType
-            return new FileStreamResult(liveStream, MimeTypes.GetMimeType("file.ts"));
         }
-
-        // Static remote stream
-        if (streamingRequest.Static && state.InputProtocol == MediaProtocol.Http)
-        {
-            var httpClient = _httpClientFactory.CreateClient(NamedClient.Default);
-            return await FileStreamResponseHelpers.GetStaticRemoteStreamResult(state, httpClient, _httpContextAccessor.HttpContext).ConfigureAwait(false);
-        }
-
-        if (streamingRequest.Static && state.InputProtocol != MediaProtocol.File)
-        {
-            return new BadRequestObjectResult($"Input protocol {state.InputProtocol} cannot be streamed statically");
-        }
-
-        var outputPath = state.OutputFilePath;
-
-        // Static stream
-        if (streamingRequest.Static)
-        {
-            var contentType = state.GetMimeType("." + state.OutputContainer, false) ?? state.GetMimeType(state.MediaPath);
-
-            if (state.MediaSource.IsInfiniteStream)
-            {
-                var stream = new ProgressiveFileStream(state.MediaPath, null, _transcodeManager);
-                return new FileStreamResult(stream, contentType);
-            }
-
-            return FileStreamResponseHelpers.GetStaticFileResult(
-                state.MediaPath,
-                contentType);
-        }
-
-        // Need to start ffmpeg (because media can't be returned directly)
-        var encodingOptions = _serverConfigurationManager.GetEncodingOptions();
-        var ffmpegCommandLineArguments = _encodingHelper.GetProgressiveAudioFullCommandLine(state, encodingOptions, outputPath);
-        return await FileStreamResponseHelpers.GetTranscodedFile(
-            state,
-            isHeadRequest,
-            _httpContextAccessor.HttpContext,
-            _transcodeManager,
-            ffmpegCommandLineArguments,
-            transcodingJobType,
-            cancellationTokenSource).ConfigureAwait(false);
     }
 }

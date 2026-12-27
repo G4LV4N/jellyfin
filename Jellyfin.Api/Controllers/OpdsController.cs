@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
 using System.Linq;
 using System.Net.Http.Headers;
 using System.Text;
@@ -11,7 +12,9 @@ using Jellyfin.Api.Helpers;
 using Jellyfin.Data.Enums;
 using Jellyfin.Database.Implementations.Entities;
 using MediaBrowser.Controller.Books;
+using MediaBrowser.Controller.Collections;
 using MediaBrowser.Controller.Entities;
+using MediaBrowser.Controller.Entities.Movies;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Model.Entities;
 using MediaBrowser.Model.Net;
@@ -40,6 +43,7 @@ public sealed class OpdsController : BaseJellyfinApiController
     private readonly ILibraryManager _libraryManager;
     private readonly IUserManager _userManager;
     private readonly IUserDataManager _userDataManager;
+    private readonly ICollectionManager _collectionManager;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="OpdsController"/> class.
@@ -47,14 +51,17 @@ public sealed class OpdsController : BaseJellyfinApiController
     /// <param name="libraryManager">Library manager.</param>
     /// <param name="userManager">User manager.</param>
     /// <param name="userDataManager">User data manager.</param>
+    /// <param name="collectionManager">Collection manager.</param>
     public OpdsController(
         ILibraryManager libraryManager,
         IUserManager userManager,
-        IUserDataManager userDataManager)
+        IUserDataManager userDataManager,
+        ICollectionManager collectionManager)
     {
         _libraryManager = libraryManager;
         _userManager = userManager;
         _userDataManager = userDataManager;
+        _collectionManager = collectionManager;
     }
 
     /// <summary>
@@ -76,6 +83,7 @@ public sealed class OpdsController : BaseJellyfinApiController
         var feed = CreateFeed("urn:jellyfin:opds:root", "Jellyfin Books & Comics", "/opds");
         feed.Add(CreateNavEntry("urn:jellyfin:opds:books", "All Books & Comics", "Browse all accessible books, comics, and manga.", "/opds/books"));
         feed.Add(CreateNavEntry("urn:jellyfin:opds:series", "Series", "Browse series grouped with natural numeric sorting and progress.", "/opds/series"));
+        feed.Add(CreateNavEntry("urn:jellyfin:opds:collections", "Collections", "Browse collections containing books, comics, and manga.", "/opds/collections"));
         feed.Add(CreateNavEntry("urn:jellyfin:opds:continue", "Continue Reading", "Resume in-progress books, comics, and manga.", "/opds/continue"));
 
         return XmlResult(feed);
@@ -172,6 +180,93 @@ public sealed class OpdsController : BaseJellyfinApiController
             {
                 feed.Add(CreateBookEntry(book, user));
             }
+        }
+
+        return XmlResult(feed);
+    }
+
+    /// <summary>
+    /// Navigation feed listing all accessible collections that contain books, comics, or manga.
+    /// </summary>
+    /// <returns>OPDS Atom XML feed.</returns>
+    [HttpGet("collections")]
+    [Produces(AtomContentType)]
+    public async Task<IActionResult> GetCollectionsFeed()
+    {
+        var (authenticated, user) = await AuthenticateAsync().ConfigureAwait(false);
+        if (!authenticated)
+        {
+            return ChallengeBasic();
+        }
+
+        var collectionsFolder = await _collectionManager.GetCollectionsFolder(false).ConfigureAwait(false);
+        var boxSets = collectionsFolder is null
+            ? _libraryManager.GetItemList(new InternalItemsQuery(user)
+            {
+                IncludeItemTypes = [BaseItemKind.BoxSet],
+                Recursive = true
+            }).OfType<BoxSet>()
+                .OrderBy(c => c.SortName ?? c.Name, NaturalSortComparer.Instance)
+                .ToList()
+            : (user is null
+                ? collectionsFolder.RecursiveChildren
+                : collectionsFolder.GetChildren(user, true, null))
+                .OfType<BoxSet>()
+                .OrderBy(c => c.SortName ?? c.Name, NaturalSortComparer.Instance)
+                .ToList();
+
+        var feed = CreateFeed("urn:jellyfin:opds:collections", "Collections", "/opds/collections");
+        foreach (var boxSet in boxSets)
+        {
+            var bookCount = GetCollectionBooks(boxSet, user).Count;
+            if (bookCount == 0)
+            {
+                continue;
+            }
+
+            var desc = $"{bookCount} book/comic item(s)";
+            feed.Add(CreateNavEntry(
+                $"urn:jellyfin:opds:collection:{boxSet.Id:N}",
+                boxSet.Name ?? string.Empty,
+                desc,
+                $"/opds/collections/{boxSet.Id:N}"));
+        }
+
+        return XmlResult(feed);
+    }
+
+    /// <summary>
+    /// Acquisition feed listing books, comics, and manga inside a single collection.
+    /// </summary>
+    /// <param name="collectionId">Collection (BoxSet) item id.</param>
+    /// <returns>OPDS Atom XML feed.</returns>
+    [HttpGet("collections/{collectionId:guid}")]
+    [Produces(AtomContentType)]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> GetCollectionItemsFeed(Guid collectionId)
+    {
+        var (authenticated, user) = await AuthenticateAsync().ConfigureAwait(false);
+        if (!authenticated)
+        {
+            return ChallengeBasic();
+        }
+
+        var boxSet = _libraryManager.GetItemById<BoxSet>(collectionId, user);
+        if (boxSet is null)
+        {
+            return NotFound();
+        }
+
+        var feed = CreateFeed(
+            $"urn:jellyfin:opds:collection:{boxSet.Id:N}",
+            boxSet.Name ?? string.Empty,
+            $"/opds/collections/{boxSet.Id:N}");
+
+        foreach (var book in GetCollectionBooks(boxSet, user))
+        {
+            feed.Add(CreateBookEntry(book, user));
         }
 
         return XmlResult(feed);
@@ -290,6 +385,17 @@ public sealed class OpdsController : BaseJellyfinApiController
         return Unauthorized();
     }
 
+    private static List<Book> GetCollectionBooks(BoxSet boxSet, User? user)
+    {
+        var children = user is null
+            ? boxSet.GetLinkedChildren()
+            : boxSet.GetLinkedChildren(user);
+
+        return children
+            .OfType<Book>()
+            .ToList();
+    }
+
     private List<Book> GetAccessibleBooks(User? user)
     {
         return _libraryManager.GetItemList(new InternalItemsQuery(user)
@@ -373,11 +479,22 @@ public sealed class OpdsController : BaseJellyfinApiController
         var canDownload = user is not null ? book.CanDownload(user) : book.CanDownload();
         if (canDownload && !string.IsNullOrEmpty(book.Path))
         {
-            entry.Add(new XElement(
+            var mimeType = MimeTypes.GetMimeType(book.Path);
+            var safeFileName = DownloadResponseHelper.SanitizeDownloadFileName(book.Path, book.Name, mimeType);
+            var link = new XElement(
                 Atom + "link",
                 new XAttribute("rel", "http://opds-spec.org/acquisition"),
                 new XAttribute("href", $"/Items/{book.Id:N}/Download"),
-                new XAttribute("type", MimeTypes.GetMimeType(book.Path))));
+                new XAttribute("type", mimeType),
+                new XAttribute("title", safeFileName));
+
+            if (System.IO.File.Exists(book.Path))
+            {
+                var fileInfo = new FileInfo(book.Path);
+                link.Add(new XAttribute("length", fileInfo.Length.ToString(CultureInfo.InvariantCulture)));
+            }
+
+            entry.Add(link);
         }
 
         return entry;

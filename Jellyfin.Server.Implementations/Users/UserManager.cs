@@ -337,6 +337,9 @@ namespace Jellyfin.Server.Implementations.Users
             };
 
             user.AddDefaultPermissions();
+            user.SetPermission(
+                PermissionKind.EnableContentDownloading,
+                _serverConfigurationManager.Configuration.EnableContentDownloadingByDefault);
             user.AddDefaultPreferences();
 
             return user;

@@ -63,7 +63,7 @@ namespace MediaBrowser.Controller.Entities
 
         public override bool CanDownload()
         {
-            return true;
+            return IsFileProtocol;
         }
 
         public override double GetDefaultPrimaryImageAspectRatio()

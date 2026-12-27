@@ -369,128 +369,142 @@ public class VideosController : BaseJellyfinApiController
         [FromQuery] bool enableAudioVbrEncoding = true)
     {
         var isHeadRequest = Request.Method == System.Net.WebRequestMethods.Http.Head;
-        // CTS lifecycle is managed internally.
+        // CTS lifecycle is managed internally (transferred to GetTranscodedFile on the transcode path).
         var cancellationTokenSource = new CancellationTokenSource();
-        var streamingRequest = new VideoRequestDto
+        var transferOwnership = false;
+        StreamState? state = null;
+        try
         {
-            Id = itemId,
-            Container = container,
-            Static = @static ?? false,
-            Params = @params,
-            Tag = tag,
-            PlaySessionId = playSessionId,
-            SegmentContainer = segmentContainer,
-            SegmentLength = segmentLength,
-            MinSegments = minSegments,
-            MediaSourceId = mediaSourceId,
-            DeviceId = deviceId,
-            AudioCodec = audioCodec,
-            EnableAutoStreamCopy = enableAutoStreamCopy ?? true,
-            AllowAudioStreamCopy = allowAudioStreamCopy ?? true,
-            AllowVideoStreamCopy = allowVideoStreamCopy ?? true,
-            AudioSampleRate = audioSampleRate,
-            MaxAudioChannels = maxAudioChannels,
-            AudioBitRate = audioBitRate,
-            MaxAudioBitDepth = maxAudioBitDepth,
-            AudioChannels = audioChannels,
-            Profile = profile,
-            Level = level,
-            Framerate = framerate,
-            MaxFramerate = maxFramerate,
-            CopyTimestamps = copyTimestamps ?? false,
-            StartTimeTicks = startTimeTicks,
-            Width = width,
-            Height = height,
-            MaxWidth = maxWidth,
-            MaxHeight = maxHeight,
-            VideoBitRate = videoBitRate,
-            SubtitleStreamIndex = subtitleStreamIndex,
-            SubtitleMethod = subtitleMethod ?? SubtitleDeliveryMethod.Encode,
-            MaxRefFrames = maxRefFrames,
-            MaxVideoBitDepth = maxVideoBitDepth,
-            RequireAvc = requireAvc ?? false,
-            DeInterlace = deInterlace ?? false,
-            RequireNonAnamorphic = requireNonAnamorphic ?? false,
-            TranscodingMaxAudioChannels = transcodingMaxAudioChannels,
-            CpuCoreLimit = cpuCoreLimit,
-            LiveStreamId = liveStreamId,
-            EnableMpegtsM2TsMode = enableMpegtsM2TsMode ?? false,
-            VideoCodec = videoCodec,
-            SubtitleCodec = subtitleCodec,
-            TranscodeReasons = transcodeReasons,
-            AudioStreamIndex = audioStreamIndex,
-            VideoStreamIndex = videoStreamIndex,
-            Context = context ?? EncodingContext.Streaming,
-            StreamOptions = streamOptions,
-            EnableAudioVbrEncoding = enableAudioVbrEncoding
-        };
+            var streamingRequest = new VideoRequestDto
+            {
+                Id = itemId,
+                Container = container,
+                Static = @static ?? false,
+                Params = @params,
+                Tag = tag,
+                PlaySessionId = playSessionId,
+                SegmentContainer = segmentContainer,
+                SegmentLength = segmentLength,
+                MinSegments = minSegments,
+                MediaSourceId = mediaSourceId,
+                DeviceId = deviceId,
+                AudioCodec = audioCodec,
+                EnableAutoStreamCopy = enableAutoStreamCopy ?? true,
+                AllowAudioStreamCopy = allowAudioStreamCopy ?? true,
+                AllowVideoStreamCopy = allowVideoStreamCopy ?? true,
+                AudioSampleRate = audioSampleRate,
+                MaxAudioChannels = maxAudioChannels,
+                AudioBitRate = audioBitRate,
+                MaxAudioBitDepth = maxAudioBitDepth,
+                AudioChannels = audioChannels,
+                Profile = profile,
+                Level = level,
+                Framerate = framerate,
+                MaxFramerate = maxFramerate,
+                CopyTimestamps = copyTimestamps ?? false,
+                StartTimeTicks = startTimeTicks,
+                Width = width,
+                Height = height,
+                MaxWidth = maxWidth,
+                MaxHeight = maxHeight,
+                VideoBitRate = videoBitRate,
+                SubtitleStreamIndex = subtitleStreamIndex,
+                SubtitleMethod = subtitleMethod ?? SubtitleDeliveryMethod.Encode,
+                MaxRefFrames = maxRefFrames,
+                MaxVideoBitDepth = maxVideoBitDepth,
+                RequireAvc = requireAvc ?? false,
+                DeInterlace = deInterlace ?? false,
+                RequireNonAnamorphic = requireNonAnamorphic ?? false,
+                TranscodingMaxAudioChannels = transcodingMaxAudioChannels,
+                CpuCoreLimit = cpuCoreLimit,
+                LiveStreamId = liveStreamId,
+                EnableMpegtsM2TsMode = enableMpegtsM2TsMode ?? false,
+                VideoCodec = videoCodec,
+                SubtitleCodec = subtitleCodec,
+                TranscodeReasons = transcodeReasons,
+                AudioStreamIndex = audioStreamIndex,
+                VideoStreamIndex = videoStreamIndex,
+                Context = context ?? EncodingContext.Streaming,
+                StreamOptions = streamOptions,
+                EnableAudioVbrEncoding = enableAudioVbrEncoding
+            };
 
-        var state = await StreamingHelpers.GetStreamingState(
-                streamingRequest,
+            state = await StreamingHelpers.GetStreamingState(
+                    streamingRequest,
+                    HttpContext,
+                    _mediaSourceManager,
+                    _userManager,
+                    _libraryManager,
+                    _serverConfigurationManager,
+                    _mediaEncoder,
+                    _encodingHelper,
+                    _transcodeManager,
+                    _transcodingJobType,
+                    cancellationTokenSource.Token)
+                .ConfigureAwait(false);
+
+            if (@static.HasValue && @static.Value && state.DirectStreamProvider is not null)
+            {
+                var liveStreamInfo = _mediaSourceManager.GetLiveStreamInfo(streamingRequest.LiveStreamId);
+                if (liveStreamInfo is null)
+                {
+                    return NotFound();
+                }
+
+                var liveStream = new ProgressiveFileStream(liveStreamInfo.GetStream());
+                // TODO (moved from MediaBrowser.Api): Don't hardcode contentType
+                return File(liveStream, MimeTypes.GetMimeType("file.ts"));
+            }
+
+            // Static remote stream
+            if (@static.HasValue && @static.Value && state.InputProtocol == MediaProtocol.Http)
+            {
+                var httpClient = _httpClientFactory.CreateClient(NamedClient.Default);
+                return await FileStreamResponseHelpers.GetStaticRemoteStreamResult(state, httpClient, HttpContext).ConfigureAwait(false);
+            }
+
+            if (@static.HasValue && @static.Value && state.InputProtocol != MediaProtocol.File)
+            {
+                return BadRequest($"Input protocol {state.InputProtocol} cannot be streamed statically");
+            }
+
+            // Static stream
+            if (@static.HasValue && @static.Value && !(state.MediaSource.VideoType == VideoType.BluRay || state.MediaSource.VideoType == VideoType.Dvd))
+            {
+                var contentType = state.GetMimeType("." + state.OutputContainer, false) ?? state.GetMimeType(state.MediaPath);
+
+                if (state.MediaSource.IsInfiniteStream)
+                {
+                    var liveStream = new ProgressiveFileStream(state.MediaPath, null, _transcodeManager);
+                    return File(liveStream, contentType);
+                }
+
+                return FileStreamResponseHelpers.GetStaticFileResult(
+                    state.MediaPath,
+                    contentType);
+            }
+
+            // Need to start ffmpeg (because media can't be returned directly)
+            var encodingOptions = _serverConfigurationManager.GetEncodingOptions();
+            var ffmpegCommandLineArguments = _encodingHelper.GetProgressiveVideoFullCommandLine(state, encodingOptions, EncoderPreset.superfast);
+            transferOwnership = true;
+            return await FileStreamResponseHelpers.GetTranscodedFile(
+                state,
+                isHeadRequest,
                 HttpContext,
-                _mediaSourceManager,
-                _userManager,
-                _libraryManager,
-                _serverConfigurationManager,
-                _mediaEncoder,
-                _encodingHelper,
                 _transcodeManager,
+                ffmpegCommandLineArguments,
                 _transcodingJobType,
-                cancellationTokenSource.Token)
-            .ConfigureAwait(false);
-
-        if (@static.HasValue && @static.Value && state.DirectStreamProvider is not null)
+                cancellationTokenSource).ConfigureAwait(false);
+        }
+        finally
         {
-            var liveStreamInfo = _mediaSourceManager.GetLiveStreamInfo(streamingRequest.LiveStreamId);
-            if (liveStreamInfo is null)
+            if (!transferOwnership)
             {
-                return NotFound();
+                state?.Dispose();
+                cancellationTokenSource.Dispose();
             }
-
-            var liveStream = new ProgressiveFileStream(liveStreamInfo.GetStream());
-            // TODO (moved from MediaBrowser.Api): Don't hardcode contentType
-            return File(liveStream, MimeTypes.GetMimeType("file.ts"));
         }
-
-        // Static remote stream
-        if (@static.HasValue && @static.Value && state.InputProtocol == MediaProtocol.Http)
-        {
-            var httpClient = _httpClientFactory.CreateClient(NamedClient.Default);
-            return await FileStreamResponseHelpers.GetStaticRemoteStreamResult(state, httpClient, HttpContext).ConfigureAwait(false);
-        }
-
-        if (@static.HasValue && @static.Value && state.InputProtocol != MediaProtocol.File)
-        {
-            return BadRequest($"Input protocol {state.InputProtocol} cannot be streamed statically");
-        }
-
-        // Static stream
-        if (@static.HasValue && @static.Value && !(state.MediaSource.VideoType == VideoType.BluRay || state.MediaSource.VideoType == VideoType.Dvd))
-        {
-            var contentType = state.GetMimeType("." + state.OutputContainer, false) ?? state.GetMimeType(state.MediaPath);
-
-            if (state.MediaSource.IsInfiniteStream)
-            {
-                var liveStream = new ProgressiveFileStream(state.MediaPath, null, _transcodeManager);
-                return File(liveStream, contentType);
-            }
-
-            return FileStreamResponseHelpers.GetStaticFileResult(
-                state.MediaPath,
-                contentType);
-        }
-
-        // Need to start ffmpeg (because media can't be returned directly)
-        var encodingOptions = _serverConfigurationManager.GetEncodingOptions();
-        var ffmpegCommandLineArguments = _encodingHelper.GetProgressiveVideoFullCommandLine(state, encodingOptions, EncoderPreset.superfast);
-        return await FileStreamResponseHelpers.GetTranscodedFile(
-            state,
-            isHeadRequest,
-            HttpContext,
-            _transcodeManager,
-            ffmpegCommandLineArguments,
-            _transcodingJobType,
-            cancellationTokenSource).ConfigureAwait(false);
     }
 
     /// <summary>

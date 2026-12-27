@@ -353,6 +353,21 @@ public static class StreamingHelpers
             {
                 return ".wma";
             }
+
+            if (string.Equals("opus", audioCodec, StringComparison.OrdinalIgnoreCase))
+            {
+                return ".opus";
+            }
+
+            if (string.Equals("flac", audioCodec, StringComparison.OrdinalIgnoreCase))
+            {
+                return ".flac";
+            }
+
+            if (string.Equals("alac", audioCodec, StringComparison.OrdinalIgnoreCase))
+            {
+                return ".m4a";
+            }
         }
 
         // Fallback to the container of mediaSource
@@ -615,6 +630,11 @@ public static class StreamingHelpers
         if (string.Equals(container, "matroska", StringComparison.OrdinalIgnoreCase))
         {
             return "mkv";
+        }
+
+        if (string.Equals(container, "ipod", StringComparison.OrdinalIgnoreCase))
+        {
+            return "m4a";
         }
 
         return container;

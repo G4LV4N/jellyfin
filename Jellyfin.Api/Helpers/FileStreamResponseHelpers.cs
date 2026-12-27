@@ -136,30 +136,68 @@ public static class FileStreamResponseHelpers
 
         var contentType = state.GetMimeType(outputPath);
 
+        if (state.Request.Context == MediaBrowser.Model.Dlna.EncodingContext.Static)
+        {
+            var ext = Path.GetExtension(outputPath);
+            var targetPath = string.IsNullOrEmpty(ext) ? state.MediaPath : Path.ChangeExtension(state.MediaPath, ext);
+            var downloadName = DownloadResponseHelper.SanitizeDownloadFileName(targetPath, null, contentType);
+            var disposition = new ContentDispositionHeaderValue("attachment");
+            disposition.SetHttpFileName(downloadName);
+            httpContext.Response.Headers[HeaderNames.ContentDisposition] = disposition.ToString();
+        }
+
         // Headers only
         if (isHeadRequest)
         {
             httpContext.Response.Headers[HeaderNames.ContentType] = contentType;
+            state.Dispose();
+            cancellationTokenSource.Dispose();
             return new OkResult();
         }
 
         using (await transcodeManager.LockAsync(outputPath, cancellationTokenSource.Token).ConfigureAwait(false))
         {
-            TranscodingJob? job;
-            if (!File.Exists(outputPath))
-            {
-                job = await transcodeManager.StartFfMpeg(
-                    state,
-                    outputPath,
-                    ffmpegCommandLineArguments,
-                    httpContext.User.GetUserId(),
-                    transcodingJobType,
-                    cancellationTokenSource).ConfigureAwait(false);
-            }
-            else
+            TranscodingJob? job = null;
+            if (File.Exists(outputPath))
             {
                 job = transcodeManager.OnTranscodeBeginRequest(outputPath, TranscodingJobType.Progressive);
-                state.Dispose();
+                if (job is not null)
+                {
+                    state.Dispose();
+                    cancellationTokenSource.Dispose();
+                }
+                else
+                {
+                    // Stale orphaned progressive transcode file with no active job; remove and regenerate cleanly.
+                    try
+                    {
+                        File.Delete(outputPath);
+                    }
+                    catch (IOException)
+                    {
+                        // Best-effort cleanup; FFmpeg will overwrite if possible.
+                    }
+                }
+            }
+
+            if (job is null)
+            {
+                try
+                {
+                    job = await transcodeManager.StartFfMpeg(
+                        state,
+                        outputPath,
+                        ffmpegCommandLineArguments,
+                        httpContext.User.GetUserId(),
+                        transcodingJobType,
+                        cancellationTokenSource).ConfigureAwait(false);
+                }
+                catch
+                {
+                    state.Dispose();
+                    cancellationTokenSource.Dispose();
+                    throw;
+                }
             }
 
             var stream = new ProgressiveFileStream(outputPath, job, transcodeManager);

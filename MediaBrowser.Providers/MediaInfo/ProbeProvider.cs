@@ -7,6 +7,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Emby.Naming.Common;
+using MediaBrowser.Controller.Books;
 using MediaBrowser.Controller.Chapters;
 using MediaBrowser.Controller.Configuration;
 using MediaBrowser.Controller.Entities;
@@ -260,7 +261,9 @@ namespace MediaBrowser.Providers.MediaInfo
                     using (var stream = File.OpenRead(item.Path))
                     using (var archive = ArchiveFactory.OpenArchive(stream))
                     {
-                        pageCount = archive.Entries.Count(e => !e.IsDirectory);
+                        pageCount = archive.Entries
+                            .Take(BookArchiveSafety.MaxEntries)
+                            .Count(e => !e.IsDirectory && BookArchiveSafety.IsValidImageEntry(e.Key));
                     }
 
                     break;
@@ -289,6 +292,9 @@ namespace MediaBrowser.Providers.MediaInfo
             // TODO use page count without modification when multiple progress types are supported
             // book players report page count and the web client multiplies that value by 10000 to convert the expected milliseconds into ticks
             item.RunTimeTicks = pageCount * 10000;
+            BookExtendedMetadataStore.MergeAndSave(
+                item.GetInternalMetadataPath(),
+                new BookExtendedMetadata { PageCount = (int)Math.Min(pageCount, int.MaxValue) });
 
             return Task.FromResult(ItemUpdateType.MetadataImport);
         }

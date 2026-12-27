@@ -24,7 +24,7 @@ namespace Emby.Naming.Book
             new Regex(@"(?<name>.*)")
         ];
 
-        [GeneratedRegex(@"^(?<name>.+?)(\sv(?<volume>[0-9]+))?(\sc(?<chapter>[0-9]+))?$")]
+        [GeneratedRegex(@"^(?<name>.+?)(\sv(?<volume>[0-9]+))?(\sc(?<chapter>[0-9]+(?:\.[0-9]+)?))?$")]
         private static partial Regex ComicRegex();
 
         /// <summary>
@@ -61,9 +61,10 @@ namespace Emby.Naming.Book
                             result.ParentIndex = volume;
                         }
 
-                        if (comicMatch.Groups.TryGetValue("chapter", out Group? chapterGroup) && chapterGroup.Success && int.TryParse(chapterGroup.ValueSpan, out var chapter))
+                        if (comicMatch.Groups.TryGetValue("chapter", out Group? chapterGroup) && chapterGroup.Success
+                            && decimal.TryParse(chapterGroup.ValueSpan, System.Globalization.NumberStyles.AllowDecimalPoint, System.Globalization.CultureInfo.InvariantCulture, out var chapter))
                         {
-                            result.Index = chapter;
+                            result.Index = (int)Math.Floor(chapter);
                         }
                     }
 

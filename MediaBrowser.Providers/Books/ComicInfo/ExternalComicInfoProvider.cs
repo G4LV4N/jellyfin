@@ -4,6 +4,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Xml;
 using System.Xml.Linq;
+using MediaBrowser.Controller.Books;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Providers;
 using MediaBrowser.Model.IO;
@@ -42,12 +43,15 @@ public class ExternalComicInfoProvider : IComicProvider
             return new MetadataResult<Book> { HasMetadata = false };
         }
 
-        var book = ComicInfoReader.ReadComicBookMetadata(comicInfoXml);
+        var book = ComicInfoReader.ReadComicBookMetadata(comicInfoXml, out var extended);
 
         if (book is null)
         {
             return new MetadataResult<Book> { HasMetadata = false };
         }
+
+        book.Path = info.Path;
+        BookExtendedMetadataStore.MergeAndSave(book.GetInternalMetadataPath(), extended);
 
         var metadataResult = new MetadataResult<Book> { Item = book, HasMetadata = true };
 

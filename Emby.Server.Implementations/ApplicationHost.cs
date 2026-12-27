@@ -56,6 +56,7 @@ using MediaBrowser.Common.Net;
 using MediaBrowser.Common.Plugins;
 using MediaBrowser.Common.Updates;
 using MediaBrowser.Controller;
+using MediaBrowser.Controller.Books;
 using MediaBrowser.Controller.Channels;
 using MediaBrowser.Controller.Chapters;
 using MediaBrowser.Controller.ClientEvent;
@@ -532,6 +533,9 @@ namespace Emby.Server.Implementations
 
             serviceCollection.AddSingleton<ListenBrainzLabsClient>();
             serviceCollection.AddSingleton<ListenBrainzSimilarArtistProvider>();
+
+            // register the shared book/comic archive service
+            serviceCollection.AddSingleton<IBookArchiveService, BookArchiveService>();
 
             // register the generic local metadata provider for comic files
             serviceCollection.AddSingleton<ComicProvider>();

@@ -59,13 +59,13 @@ namespace MediaBrowser.Providers.Books.OpenPackagingFormat
                 return coverImage;
             }
 
-            var coverId = ReadEpubCoverInto(opfRootDirectory, "//opf:item[@id='cover' and @media-type='image/*']");
+            var coverId = ReadEpubCoverInto(opfRootDirectory, "//opf:item[@id='cover' and starts-with(@media-type, 'image/')]");
             if (coverId is not null)
             {
                 return coverId;
             }
 
-            var coverImageId = ReadEpubCoverInto(opfRootDirectory, "//opf:item[@id='*cover-image']");
+            var coverImageId = ReadEpubCoverInto(opfRootDirectory, "//opf:item[contains(@id, 'cover-image') and starts-with(@media-type, 'image/')]");
             if (coverImageId is not null)
             {
                 return coverImageId;
@@ -78,18 +78,18 @@ namespace MediaBrowser.Providers.Books.OpenPackagingFormat
                 return null;
             }
 
-            var coverPath = Path.Combine("Images", content);
+            var coverFileIdManifest = _document.SelectSingleNode($"//opf:item[@id='{content}']", _namespaceManager);
+            if (coverFileIdManifest is not null)
+            {
+                return ReadManifestItem(coverFileIdManifest, opfRootDirectory);
+            }
+
+            var coverPath = Path.Combine("Images", content).Replace('\\', '/');
             var coverFileManifest = _document.SelectSingleNode($"//opf:item[@href='{coverPath}']", _namespaceManager);
             var mediaType = coverFileManifest?.Attributes?["media-type"]?.Value;
             if (coverFileManifest?.Attributes is not null && !string.IsNullOrEmpty(mediaType) && IsValidImage(mediaType))
             {
                 return (mediaType, Path.Combine(opfRootDirectory, coverPath));
-            }
-
-            var coverFileIdManifest = _document.SelectSingleNode($"//opf:item[@id='{content}']", _namespaceManager);
-            if (coverFileIdManifest is not null)
-            {
-                return ReadManifestItem(coverFileIdManifest, opfRootDirectory);
             }
 
             return null;
@@ -126,6 +126,22 @@ namespace MediaBrowser.Providers.Books.OpenPackagingFormat
             ReadStringInto("//dc:identifier[@opf:scheme='AMAZON']", amazon => book.SetProviderId("Amazon", amazon));
             ReadStringInto("//dc:identifier[@opf:scheme='GOOGLE']", google => book.SetProviderId("GoogleBooks", google));
             ReadStringInto("//dc:identifier[@opf:scheme='ISBN']", isbn => book.SetProviderId("ISBN", isbn));
+            if (!book.ProviderIds.ContainsKey("ISBN"))
+            {
+                var identifierNodes = _document.SelectNodes("//dc:identifier", _namespaceManager);
+                if (identifierNodes is not null)
+                {
+                    foreach (XmlNode node in identifierNodes)
+                    {
+                        var val = node.InnerText?.Trim();
+                        if (!string.IsNullOrEmpty(val) && val.StartsWith("urn:isbn:", StringComparison.OrdinalIgnoreCase))
+                        {
+                            book.SetProviderId("ISBN", val["urn:isbn:".Length..].Trim());
+                            break;
+                        }
+                    }
+                }
+            }
 
             ReadStringInto("//dc:date", date =>
             {
@@ -164,6 +180,26 @@ namespace MediaBrowser.Providers.Books.OpenPackagingFormat
                 catch (Exception)
                 {
                     _logger.LogError("error parsing Calibre series name");
+                }
+            }
+
+            // EPUB 3 belongs-to-collection & group-position fallback
+            if (string.IsNullOrEmpty(book.SeriesName))
+            {
+                var collectionNode = _document.SelectSingleNode("//opf:meta[@property='belongs-to-collection']", _namespaceManager);
+                if (!string.IsNullOrWhiteSpace(collectionNode?.InnerText))
+                {
+                    book.SeriesName = collectionNode.InnerText.Trim();
+                }
+            }
+
+            if (!book.IndexNumber.HasValue)
+            {
+                var posNode = _document.SelectSingleNode("//opf:meta[@property='group-position']", _namespaceManager);
+                if (posNode is not null
+                    && decimal.TryParse(posNode.InnerText?.Trim(), NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var pos))
+                {
+                    book.IndexNumber = (int)Math.Floor(pos);
                 }
             }
 

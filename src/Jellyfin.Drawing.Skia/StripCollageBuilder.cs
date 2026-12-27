@@ -120,7 +120,16 @@ public partial class StripCollageBuilder
         paintColor.Style = SKPaintStyle.Fill;
         canvas.DrawRect(0, 0, width, height, paintColor);
 
+        if (string.IsNullOrWhiteSpace(libraryName))
+        {
+            return bitmap;
+        }
+
         var typeFace = SkiaEncoder.DefaultTypeFace;
+        if (typeFace is null)
+        {
+            return bitmap;
+        }
 
         // draw library name
         using var textFont = new SKFont();
@@ -136,11 +145,6 @@ public partial class StripCollageBuilder
         if (textWidth > width * 0.95)
         {
             textFont.Size = 0.9f * width * textFont.Size / textWidth;
-        }
-
-        if (string.IsNullOrWhiteSpace(libraryName))
-        {
-            return bitmap;
         }
 
         var realWidth = DrawText(null, 0, (height / 2f) + (textFont.Metrics.XHeight / 2), libraryName, textPaint, textFont);
@@ -227,15 +231,21 @@ public partial class StripCollageBuilder
     /// <param name="textPaint">The SKPaint to style the text.</param>
     /// <param name="textFont">The SKFont to style the text.</param>
     /// <param name="isRtl">If true, render from right to left.</param>
+    /// <param name="depth">Current font-fallback recursion depth.</param>
     /// <returns>The width of the text.</returns>
-    private static float DrawText(SKCanvas? canvas, float x, float y, string text, SKPaint textPaint, SKFont textFont, bool isRtl = false)
+    private static float DrawText(SKCanvas? canvas, float x, float y, string text, SKPaint textPaint, SKFont textFont, bool isRtl = false, int depth = 0)
     {
+        if (string.IsNullOrEmpty(text) || textFont.Typeface is null)
+        {
+            return 0;
+        }
+
         float width = 0;
         var alignment = isRtl ? SKTextAlign.Right : SKTextAlign.Left;
 
-        if (textFont.ContainsGlyphs(text))
+        if (depth >= 8 || textFont.ContainsGlyphs(text))
         {
-            // Current font can render all characters in text
+            // Current font can render all characters in text (or max fallback recursion reached)
             return MeasureAndDrawText(canvas, x, y, text, textPaint, textFont, alignment);
         }
 
@@ -277,7 +287,7 @@ public partial class StripCollageBuilder
 
             var fallback = SkiaEncoder.GetFontForCharacter(textElement);
 
-            if (fallback is not null)
+            if (fallback is not null && fallback != textFont.Typeface)
             {
                 using var fallbackTextFont = new SKFont();
                 fallbackTextFont.Size = textFont.Size;
@@ -288,12 +298,12 @@ public partial class StripCollageBuilder
                 fallbackTextPaint.IsAntialias = textPaint.IsAntialias;
 
                 // Do the search recursively to select all possible fonts
-                width += DrawText(canvas, MoveX(x, width), y, subtext, fallbackTextPaint, fallbackTextFont, isRtl);
+                width += DrawText(canvas, MoveX(x, width), y, subtext, fallbackTextPaint, fallbackTextFont, isRtl, depth + 1);
             }
             else
             {
-                // Used up all fonts and no fonts can be found, just use current font
-                width += MeasureAndDrawText(canvas, MoveX(x, width), y, text[start..], textPaint, textFont, alignment);
+                // Used up all fonts and no fonts can be found, render only this subtext with current font
+                width += MeasureAndDrawText(canvas, MoveX(x, width), y, subtext, textPaint, textFont, alignment);
             }
 
             start = notAtEnd ? enumerator.ElementIndex : text.Length;

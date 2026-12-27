@@ -9,6 +9,7 @@ using Jellyfin.Api.Constants;
 using Jellyfin.Api.Extensions;
 using Jellyfin.Api.Helpers;
 using MediaBrowser.Common.Api;
+using MediaBrowser.Common.Configuration;
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
@@ -165,6 +166,11 @@ public class RemoteImageController : BaseJellyfinApiController
 
         await _providerManager.SaveImage(item, imageUrl, type, null, CancellationToken.None)
             .ConfigureAwait(false);
+
+        if (type == ImageType.Primary)
+        {
+            DynamicCoverMarker.WriteCustomPrimaryMarker(item.GetInternalMetadataPath());
+        }
 
         await item.UpdateToRepositoryAsync(ItemUpdateType.ImageUpdate, CancellationToken.None).ConfigureAwait(false);
         return NoContent();

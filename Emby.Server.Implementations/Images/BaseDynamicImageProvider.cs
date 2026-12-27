@@ -14,9 +14,11 @@ using MediaBrowser.Common.Configuration;
 using MediaBrowser.Controller.Drawing;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.Audio;
+using MediaBrowser.Controller.Entities.Movies;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Playlists;
 using MediaBrowser.Controller.Providers;
+using MediaBrowser.Model.Configuration;
 using MediaBrowser.Model.Entities;
 using MediaBrowser.Model.IO;
 using MediaBrowser.Model.Net;
@@ -26,13 +28,24 @@ namespace Emby.Server.Implementations.Images
     public abstract class BaseDynamicImageProvider<T> : IHasItemChangeMonitor, IForcedProvider, ICustomMetadataProvider<T>, IHasOrder
         where T : BaseItem
     {
-        protected BaseDynamicImageProvider(IFileSystem fileSystem, IProviderManager providerManager, IApplicationPaths applicationPaths, IImageProcessor imageProcessor)
+        private readonly IConfigurationManager _configurationManager;
+
+        protected BaseDynamicImageProvider(
+            IFileSystem fileSystem,
+            IProviderManager providerManager,
+            IApplicationPaths applicationPaths,
+            IImageProcessor imageProcessor,
+            IConfigurationManager configurationManager = null)
         {
             ApplicationPaths = applicationPaths;
             ProviderManager = providerManager;
             FileSystem = fileSystem;
             ImageProcessor = imageProcessor;
+            _configurationManager = configurationManager;
         }
+
+        protected DynamicCoverOptions GetDynamicCoverOptions()
+            => _configurationManager?.GetDynamicCoverOptions() ?? new DynamicCoverOptions();
 
         protected IFileSystem FileSystem { get; }
 
@@ -80,7 +93,14 @@ namespace Emby.Server.Implementations.Images
         {
             var image = item.GetImageInfo(imageType, 0);
 
-            if (image is not null)
+            if (imageType == ImageType.Primary && (item is BoxSet || item is Playlist))
+            {
+                if (DynamicCoverHelper.IsProtectedPrimaryImage(item, image, FileSystem))
+                {
+                    return Task.FromResult(ItemUpdateType.None);
+                }
+            }
+            else if (image is not null)
             {
                 if (!image.IsLocalFile)
                 {
@@ -94,6 +114,21 @@ namespace Emby.Server.Implementations.Images
             }
 
             var items = GetItemsWithImages(item);
+
+            if (imageType == ImageType.Primary && (item is BoxSet || item is Playlist))
+            {
+                var coverOptions = GetDynamicCoverOptions();
+                var inputPaths = GetStripCollageImagePaths(item, items).ToArray();
+                var useSquare = DynamicCoverHelper.ShouldUseSquareFraming(item, items, coverOptions);
+                var width = useSquare ? DynamicCoverHelper.SquareWidth : DynamicCoverHelper.PortraitWidth;
+                var height = useSquare ? DynamicCoverHelper.SquareHeight : DynamicCoverHelper.PortraitHeight;
+                var signature = DynamicCoverHelper.ComputeSignature(inputPaths, width, height, coverOptions, item.Name, FileSystem);
+
+                if (image is not null && string.Equals(DynamicCoverMarker.ReadState(item.GetInternalMetadataPath()), signature, StringComparison.Ordinal))
+                {
+                    return Task.FromResult(ItemUpdateType.None);
+                }
+            }
 
             return FetchToFileInternal(item, items, imageType, cancellationToken);
         }
@@ -121,6 +156,17 @@ namespace Emby.Server.Implementations.Images
             }
 
             await ProviderManager.SaveImage(item, outputPath, mimeType, imageType, null, false, cancellationToken).ConfigureAwait(false);
+
+            if (imageType == ImageType.Primary && (item is BoxSet || item is Playlist))
+            {
+                var coverOptions = GetDynamicCoverOptions();
+                var inputPaths = GetStripCollageImagePaths(item, itemsWithImages).ToArray();
+                var useSquare = DynamicCoverHelper.ShouldUseSquareFraming(item, itemsWithImages, coverOptions);
+                var width = useSquare ? DynamicCoverHelper.SquareWidth : DynamicCoverHelper.PortraitWidth;
+                var height = useSquare ? DynamicCoverHelper.SquareHeight : DynamicCoverHelper.PortraitHeight;
+                var signature = DynamicCoverHelper.ComputeSignature(inputPaths, width, height, coverOptions, item.Name, FileSystem);
+                DynamicCoverMarker.WriteState(item.GetInternalMetadataPath(), signature);
+            }
 
             return ItemUpdateType.ImageUpdate;
         }
@@ -163,6 +209,49 @@ namespace Emby.Server.Implementations.Images
                     return null;
                 })
                 .Where(i => !string.IsNullOrEmpty(i));
+        }
+
+        protected string CreateSmartCollageForItem(
+            BaseItem primaryItem,
+            IReadOnlyList<BaseItem> items,
+            string outputPathWithoutExtension,
+            ImageType imageType)
+        {
+            if (!ImageProcessor.SupportsImageCollageCreation)
+            {
+                return null;
+            }
+
+            var coverOptions = GetDynamicCoverOptions();
+            if (!coverOptions.EnableAutoCovers)
+            {
+                return null;
+            }
+
+            var inputPaths = GetStripCollageImagePaths(primaryItem, items).ToArray();
+            if (inputPaths.Length == 0 && !coverOptions.EnableFallbackOverlayText)
+            {
+                return null;
+            }
+
+            var outputPath = Path.ChangeExtension(outputPathWithoutExtension, ".png");
+            Directory.CreateDirectory(Path.GetDirectoryName(outputPath));
+
+            var useSquare = imageType == ImageType.Primary && DynamicCoverHelper.ShouldUseSquareFraming(primaryItem, items, coverOptions);
+            var options = new ImageCollageOptions
+            {
+                Width = useSquare ? DynamicCoverHelper.SquareWidth : DynamicCoverHelper.PortraitWidth,
+                Height = useSquare ? DynamicCoverHelper.SquareHeight : DynamicCoverHelper.PortraitHeight,
+                OutputPath = outputPath,
+                InputPaths = inputPaths,
+                SmartLayout = true,
+                Bordered = coverOptions.GridStyle == DynamicCoverGridStyle.Bordered,
+                MaxTileCount = Math.Clamp(coverOptions.MaxTileCount, 1, 4),
+                EnableFallbackOverlayText = coverOptions.EnableFallbackOverlayText
+            };
+
+            ImageProcessor.CreateImageCollage(options, primaryItem.Name);
+            return File.Exists(outputPath) ? outputPath : null;
         }
 
         protected string CreatePosterCollage(BaseItem primaryItem, IEnumerable<BaseItem> items, string outputPath)
@@ -266,6 +355,39 @@ namespace Emby.Server.Implementations.Images
         protected bool HasChanged(BaseItem item, ImageType type)
         {
             var image = item.GetImageInfo(type, 0);
+
+            if (type == ImageType.Primary && (item is BoxSet || item is Playlist))
+            {
+                if (DynamicCoverHelper.IsProtectedPrimaryImage(item, image, FileSystem))
+                {
+                    return false;
+                }
+
+                var items = GetItemsWithImages(item);
+                var coverOptions = GetDynamicCoverOptions();
+                if (!coverOptions.EnableAutoCovers)
+                {
+                    return false;
+                }
+
+                var inputPaths = GetStripCollageImagePaths(item, items).ToArray();
+                if (image is null)
+                {
+                    return inputPaths.Length > 0 || coverOptions.EnableFallbackOverlayText;
+                }
+
+                var useSquare = DynamicCoverHelper.ShouldUseSquareFraming(item, items, coverOptions);
+                var width = useSquare ? DynamicCoverHelper.SquareWidth : DynamicCoverHelper.PortraitWidth;
+                var height = useSquare ? DynamicCoverHelper.SquareHeight : DynamicCoverHelper.PortraitHeight;
+                var signature = DynamicCoverHelper.ComputeSignature(inputPaths, width, height, coverOptions, item.Name, FileSystem);
+
+                if (!string.Equals(DynamicCoverMarker.ReadState(item.GetInternalMetadataPath()), signature, StringComparison.Ordinal))
+                {
+                    return true;
+                }
+
+                return HasChangedByDate(item, image);
+            }
 
             if (image is null)
             {

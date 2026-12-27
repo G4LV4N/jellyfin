@@ -103,7 +103,7 @@ public class SkiaEncoder : IImageEncoder
     /// <summary>
     /// Gets the default typeface to use.
     /// </summary>
-    public static SKTypeface? DefaultTypeFace => _typefaces.Last();
+    public static SKTypeface? DefaultTypeFace => _typefaces.Length > 0 ? _typefaces[^1] : null;
 
     /// <summary>
     /// Check if the native lib is available.
@@ -150,9 +150,13 @@ public class SkiaEncoder : IImageEncoder
             }
         }
 
-        // Default font
-        fonts.Add(SKTypeface.FromFamilyName("sans-serif", SKFontStyleWeight.Bold, SKFontStyleWidth.Normal, SKFontStyleSlant.Upright)
-            ?? SKFontManager.Default.MatchCharacter(null, SKFontStyleWeight.Bold, SKFontStyleWidth.Normal, SKFontStyleSlant.Upright, null, 'a'));
+        // Default font (guard against null on minimal/headless hosts)
+        var defaultFont = SKTypeface.FromFamilyName("sans-serif", SKFontStyleWeight.Bold, SKFontStyleWidth.Normal, SKFontStyleSlant.Upright)
+            ?? SKFontManager.Default.MatchCharacter(null, SKFontStyleWeight.Bold, SKFontStyleWidth.Normal, SKFontStyleSlant.Upright, null, 'a');
+        if (defaultFont is not null)
+        {
+            fonts.Add(defaultFont);
+        }
 
         return fonts.ToArray();
     }
@@ -768,6 +772,20 @@ public class SkiaEncoder : IImageEncoder
     /// <inheritdoc/>
     public void CreateImageCollage(ImageCollageOptions options, string? libraryName)
     {
+        if (options.SmartLayout)
+        {
+            new SmartCollageBuilder(this).BuildSmartCollage(
+                options.InputPaths,
+                options.OutputPath,
+                options.Width,
+                options.Height,
+                options.Bordered,
+                options.MaxTileCount,
+                libraryName,
+                options.EnableFallbackOverlayText);
+            return;
+        }
+
         double ratio = (double)options.Width / options.Height;
 
         if (ratio >= 1.4)
@@ -780,8 +798,15 @@ public class SkiaEncoder : IImageEncoder
         }
         else
         {
-            // TODO: Create Poster collage capability
-            new StripCollageBuilder(this).BuildSquareCollage(options.InputPaths, options.OutputPath, options.Width, options.Height);
+            new SmartCollageBuilder(this).BuildSmartCollage(
+                options.InputPaths,
+                options.OutputPath,
+                options.Width,
+                options.Height,
+                options.Bordered,
+                options.MaxTileCount,
+                libraryName,
+                options.EnableFallbackOverlayText);
         }
     }
 

@@ -310,6 +310,11 @@ public class ImageController : BaseJellyfinApiController
         }
 
         await item.DeleteImageAsync(imageType, imageIndex ?? 0).ConfigureAwait(false);
+        if (imageType == ImageType.Primary && (imageIndex ?? 0) == 0)
+        {
+            DynamicCoverMarker.RemoveCustomPrimaryMarker(item.GetInternalMetadataPath());
+        }
+
         return NoContent();
     }
 
@@ -338,6 +343,11 @@ public class ImageController : BaseJellyfinApiController
         }
 
         await item.DeleteImageAsync(imageType, imageIndex).ConfigureAwait(false);
+        if (imageType == ImageType.Primary && imageIndex == 0)
+        {
+            DynamicCoverMarker.RemoveCustomPrimaryMarker(item.GetInternalMetadataPath());
+        }
+
         return NoContent();
     }
 
@@ -377,6 +387,11 @@ public class ImageController : BaseJellyfinApiController
             // Handle image/png; charset=utf-8
             var mimeType = Request.ContentType?.Split(';').FirstOrDefault();
             await _providerManager.SaveImage(item, stream, mimeType, imageType, null, CancellationToken.None).ConfigureAwait(false);
+            if (imageType == ImageType.Primary)
+            {
+                DynamicCoverMarker.WriteCustomPrimaryMarker(item.GetInternalMetadataPath());
+            }
+
             await item.UpdateToRepositoryAsync(ItemUpdateType.ImageUpdate, CancellationToken.None).ConfigureAwait(false);
 
             return NoContent();
@@ -421,6 +436,11 @@ public class ImageController : BaseJellyfinApiController
             // Handle image/png; charset=utf-8
             var mimeType = Request.ContentType?.Split(';').FirstOrDefault();
             await _providerManager.SaveImage(item, stream, mimeType, imageType, null, CancellationToken.None).ConfigureAwait(false);
+            if (imageType == ImageType.Primary && imageIndex == 0)
+            {
+                DynamicCoverMarker.WriteCustomPrimaryMarker(item.GetInternalMetadataPath());
+            }
+
             await item.UpdateToRepositoryAsync(ItemUpdateType.ImageUpdate, CancellationToken.None).ConfigureAwait(false);
 
             return NoContent();

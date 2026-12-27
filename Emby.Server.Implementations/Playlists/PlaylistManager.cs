@@ -9,6 +9,7 @@ using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Emby.Server.Implementations.Images;
 using Jellyfin.Data.Enums;
 using Jellyfin.Database.Implementations.Entities;
 using Jellyfin.Extensions;
@@ -263,14 +264,8 @@ namespace Emby.Server.Implementations.Playlists
 
             await UpdatePlaylistInternal(playlist).ConfigureAwait(false);
 
-            // Refresh playlist metadata
-            _providerManager.QueueRefresh(
-                playlist.Id,
-                new MetadataRefreshOptions(new DirectoryService(_fileSystem))
-                {
-                    ForceSave = true
-                },
-                RefreshPriority.High);
+            // Debounce dynamic cover/metadata refresh so bulk additions trigger one regeneration
+            DynamicCoverRefreshService.ScheduleRefresh(playlist.Id, _providerManager, _fileSystem);
         }
 
         public async Task RemoveItemFromPlaylistAsync(string playlistId, IEnumerable<string> entryIds)
@@ -292,13 +287,7 @@ namespace Emby.Server.Implementations.Playlists
 
             await UpdatePlaylistInternal(playlist).ConfigureAwait(false);
 
-            _providerManager.QueueRefresh(
-                playlist.Id,
-                new MetadataRefreshOptions(new DirectoryService(_fileSystem))
-                {
-                    ForceSave = true
-                },
-                RefreshPriority.High);
+            DynamicCoverRefreshService.ScheduleRefresh(playlist.Id, _providerManager, _fileSystem);
         }
 
         internal static int DetermineAdjustedIndex(int newPriorIndexAllChildren, int newIndex)
@@ -358,6 +347,7 @@ namespace Emby.Server.Implementations.Playlists
             playlist.LinkedChildren = [.. newList];
 
             await UpdatePlaylistInternal(playlist).ConfigureAwait(false);
+            DynamicCoverRefreshService.ScheduleRefresh(playlist.Id, _providerManager, _fileSystem);
         }
 
         /// <inheritdoc />
@@ -610,11 +600,18 @@ namespace Emby.Server.Implementations.Playlists
                 playlist.LinkedChildren = [];
                 await UpdatePlaylistInternal(playlist).ConfigureAwait(false);
 
-                var user = _userManager.GetUserById(request.UserId);
-                await AddToPlaylistInternal(request.Id, request.Ids, user, new DtoOptions(false)
+                if (request.Ids.Count == 0)
                 {
-                    EnableImages = true
-                }).ConfigureAwait(false);
+                    DynamicCoverRefreshService.ScheduleRefresh(playlist.Id, _providerManager, _fileSystem);
+                }
+                else
+                {
+                    var user = _userManager.GetUserById(request.UserId);
+                    await AddToPlaylistInternal(request.Id, request.Ids, user, new DtoOptions(false)
+                    {
+                        EnableImages = true
+                    }).ConfigureAwait(false);
+                }
 
                 playlist = GetPlaylistForUser(request.Id, request.UserId);
             }

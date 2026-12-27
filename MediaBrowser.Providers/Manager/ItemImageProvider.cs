@@ -9,6 +9,7 @@ using System.Net.Http;
 using System.Net.Mime;
 using System.Threading;
 using System.Threading.Tasks;
+using MediaBrowser.Common.Configuration;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.Audio;
 using MediaBrowser.Controller.Entities.TV;
@@ -80,6 +81,11 @@ namespace MediaBrowser.Providers.Manager
                 var currentImage = item.GetImageInfo(_singularImages[i], 0);
                 if (currentImage is not null)
                 {
+                    if (currentImage.Type == ImageType.Primary && DynamicCoverMarker.HasCustomPrimaryMarker(itemMetadataPath))
+                    {
+                        continue;
+                    }
+
                     var imageInMetadataFolder = currentImage.Path.StartsWith(itemMetadataPath, StringComparison.OrdinalIgnoreCase);
                     if (imageInMetadataFolder || canDeleteLocal || item.IsSaveLocalMetadataEnabled())
                     {

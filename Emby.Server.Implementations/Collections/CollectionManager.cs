@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Emby.Server.Implementations.Images;
 using Jellyfin.Data.Enums;
 using Jellyfin.Database.Implementations.Entities;
 using Jellyfin.Extensions;
@@ -272,8 +273,7 @@ namespace Emby.Server.Implementations.Collections
 
                 await collection.UpdateToRepositoryAsync(ItemUpdateType.MetadataEdit, CancellationToken.None).ConfigureAwait(false);
 
-                refreshOptions.ForceSave = true;
-                _providerManager.QueueRefresh(collection.Id, refreshOptions, RefreshPriority.High);
+                DynamicCoverRefreshService.ScheduleRefresh(collection.Id, _providerManager, _fileSystem);
 
                 if (fireEvent)
                 {
@@ -319,13 +319,10 @@ namespace Emby.Server.Implementations.Collections
             }
 
             await collection.UpdateToRepositoryAsync(ItemUpdateType.MetadataEdit, CancellationToken.None).ConfigureAwait(false);
-            _providerManager.QueueRefresh(
-                collection.Id,
-                new MetadataRefreshOptions(new DirectoryService(_fileSystem))
-                {
-                    ForceSave = true
-                },
-                RefreshPriority.High);
+            if (list.Count > 0)
+            {
+                DynamicCoverRefreshService.ScheduleRefresh(collection.Id, _providerManager, _fileSystem);
+            }
 
             ItemsRemovedFromCollection?.Invoke(this, new CollectionModifiedEventArgs(collection, itemList));
         }

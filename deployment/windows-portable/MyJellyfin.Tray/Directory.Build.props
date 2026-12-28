@@ -1,0 +1,7 @@
+<Project>
+  <!-- Intentionally isolated from root Jellyfin.sln StyleCop / CodeAnalysis rules. -->
+  <PropertyGroup>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+</Project>

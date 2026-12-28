@@ -64,16 +64,21 @@ Discovery order in portable mode:
 
 Hardware acceleration (including NVIDIA NVENC when supported by your GPU driver) works automatically.
 
-## Safe Upgrades & Automatic Backup Cleanup (Including Upgrading from v1.0.0)
+## Safe Upgrades & Automatic Backup Cleanup (Including Upgrading from v1.0.0 / v1.0.1)
 1. Download the new release `.zip` and **extract** it to a temporary folder.
-2. **Drag and drop** the extracted new `MyJellyfin-Portable-win-x64` folder onto **`Update-Portable-Server.bat`** inside your existing installation (or run `Update-Portable-Server.ps1 -SourcePackageDir "D:\NewRelease\MyJellyfin-Portable-win-x64"`).
-3. The updater automatically:
+2. Choose either method to update:
+   - **Option A (Drag & drop):** Drag the extracted new `MyJellyfin-Portable-win-x64` folder (even if Windows nested it one folder deeper or the path contains spaces/parentheses) onto **`Update-Portable-Server.bat`** inside your existing installation.
+   - **Option B (Double-click to browse):** Simply **double-click `Update-Portable-Server.bat`** and pick the extracted new folder using the Windows folder picker dialog.
+3. The updater runs from a safe temporary copy (so it can update itself safely), writes a log file inside `..\MyJellyfin-Backups\update-YYYYMMDD-HHMMSS.log`, and automatically:
    - Gracefully shuts down `MyJellyfin.Tray.exe` (or `jellyfin.exe` if upgrading from v1.0.0).
    - Backs up **only** `portable\data\` and `portable\config\` into a sibling folder `..\MyJellyfin-Backups\backup-YYYYMMDD-HHMMSS\` (never copying your Movies, TV, or Books folders).
    - Replaces **only** program files (`MyJellyfin.Tray.exe`, server binaries, `jellyfin-web\`, `ffmpeg\`, updaters, READMEs) while leaving `portable\` untouched.
    - Restarts `MyJellyfin.Tray.exe` and checks `http://127.0.0.1:<InternalHttpPort>/System/Info/Public`.
    - **Only after the health check passes**, deletes older dated backups — keeping the **1** most recent backup by default (`-KeepBackups 0` deletes all old backups after a healthy start).
    - If the health check fails, **all backups are kept untouched** and a rollback warning is shown.
+   - Always pauses at the end so you can read the result before closing the window.
+
+> **One-time note for v1.0.0 / v1.0.1 users:** The older `Update-Portable-Server.bat` included in v1.0.0 and v1.0.1 had a Windows trailing-backslash quoting bug that caused drag-and-drop to close immediately. To move to **v1.0.2**, close MyJellyfin, copy all files **except** `portable\` from the new extracted folder into your existing installation (or copy `Update-Portable-Server.bat` and `Update-Portable-Server.ps1` first and run them). From v1.0.2 onward, drag-and-drop and double-click updating work normally.
 
 ## Moving the Folder
 You can move the entire `MyJellyfin-Portable-win-x64` folder to another drive or PC safely. Internal database paths use `%AppDataPath%` / `%MetadataPath%` tokens. If an external media folder (for example `D:\Movies`) moves to a different drive letter, Jellyfin logs a clear warning so you can update the library path in the Dashboard. If **Start with Windows** was enabled before moving, launching `MyJellyfin.Tray.exe` from the new folder automatically updates the Windows startup entry.

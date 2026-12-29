@@ -273,9 +273,10 @@ public sealed class HomeLayoutController : BaseJellyfinApiController
             HomeCarouselKind.Collections => await QueryCollectionsCarouselAsync(user, limit).ConfigureAwait(false),
             HomeCarouselKind.Playlists => QueryPlaylistsCarousel(user, limit),
             HomeCarouselKind.ContinueReading => QueryContinueReadingCarousel(user, section, limit),
+            HomeCarouselKind.ContinueListening => QueryContinueListeningCarousel(user, section, limit),
             HomeCarouselKind.LatestAdded => QueryLatestAdded(user, section, limit),
             HomeCarouselKind.ContinueWatching => QueryContinueWatching(user, limit),
-            HomeCarouselKind.NextUp => QueryNextUp(user, limit),
+            HomeCarouselKind.NextUp => QueryContinueWatching(user, limit),
             HomeCarouselKind.MyMedia => _userViewManager.GetUserViews(new UserViewQuery { User = user, IncludeHidden = false }).Cast<BaseItem>().ToList(),
             _ => []
         };
@@ -450,19 +451,128 @@ public sealed class HomeLayoutController : BaseJellyfinApiController
             ParentId = section.LibraryId ?? Guid.Empty
         });
 
-        var inProgress = new List<(BaseItem Item, DateTime? LastPlayed)>();
-        foreach (var book in books)
+        var entries = new List<(BaseItem Item, DateTime Activity, string GroupKey, bool IsInProgress)>();
+        var seenGroups = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var byGroup = books.GroupBy(GetBookGroupKey, StringComparer.OrdinalIgnoreCase);
+
+        foreach (var group in byGroup)
         {
-            var data = _userDataManager.GetUserData(user, book);
-            if (data is not null && !data.Played && data.PlaybackPositionTicks > 0)
+            var ordered = group
+                .OrderBy(b => b.ParentIndexNumber ?? int.MaxValue)
+                .ThenBy(b => b.IndexNumber ?? int.MaxValue)
+                .ThenBy(b => b.SortName ?? b.Name ?? string.Empty, NaturalStringComparer.Instance)
+                .ToList();
+
+            var inProgress = ordered
+                .Select(b => (Book: b, Data: _userDataManager.GetUserData(user, b)))
+                .Where(x => x.Data is not null && !x.Data.Played && x.Data.PlaybackPositionTicks > 0)
+                .OrderByDescending(x => x.Data!.LastPlayedDate ?? DateTime.MinValue)
+                .FirstOrDefault();
+
+            if (inProgress.Book is not null && seenGroups.Add(group.Key))
             {
-                inProgress.Add((book, data.LastPlayedDate));
+                entries.Add((inProgress.Book, inProgress.Data!.LastPlayedDate ?? inProgress.Book.DateCreated, group.Key, true));
+                continue;
+            }
+
+            // Fold Next Up: if at least one volume/chapter is finished, surface the next unread one.
+            var lastPlayed = ordered
+                .Select(b => (Book: b, Data: _userDataManager.GetUserData(user, b)))
+                .Where(x => x.Data is not null && x.Data.Played)
+                .OrderByDescending(x => x.Data!.LastPlayedDate ?? DateTime.MinValue)
+                .FirstOrDefault();
+
+            if (lastPlayed.Book is not null && seenGroups.Add(group.Key))
+            {
+                var lastIdx = ordered.IndexOf(lastPlayed.Book);
+                var nextUnread = ordered
+                    .Skip(lastIdx + 1)
+                    .FirstOrDefault(b =>
+                    {
+                        var d = _userDataManager.GetUserData(user, b);
+                        return d is null || !d.Played;
+                    }) ?? ordered.FirstOrDefault(b =>
+                    {
+                        var d = _userDataManager.GetUserData(user, b);
+                        return d is null || !d.Played;
+                    });
+
+                if (nextUnread is not null)
+                {
+                    entries.Add((nextUnread, lastPlayed.Data!.LastPlayedDate ?? lastPlayed.Book.DateCreated, group.Key, false));
+                }
             }
         }
 
-        return inProgress
-            .OrderByDescending(x => x.LastPlayed ?? DateTime.MinValue)
-            .ThenByDescending(x => x.Item.DateCreated)
+        return entries
+            .OrderByDescending(x => x.Activity)
+            .ThenByDescending(x => x.IsInProgress)
+            .Select(x => x.Item)
+            .Take(limit)
+            .ToList();
+    }
+
+    private List<BaseItem> QueryContinueListeningCarousel(User user, HomeSectionConfigDto section, int limit)
+    {
+        var audioItems = _libraryManager.GetItemList(new InternalItemsQuery(user)
+        {
+            IncludeItemTypes = [BaseItemKind.AudioBook, BaseItemKind.Audio],
+            Recursive = true,
+            ParentId = section.LibraryId ?? Guid.Empty
+        });
+
+        var entries = new List<(BaseItem Item, DateTime Activity, bool IsInProgress)>();
+        var seenGroups = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var group in audioItems.GroupBy(a => a.ParentId != Guid.Empty ? a.ParentId.ToString("N") : a.Id.ToString("N")))
+        {
+            var ordered = group
+                .OrderBy(a => a.ParentIndexNumber ?? int.MaxValue)
+                .ThenBy(a => a.IndexNumber ?? int.MaxValue)
+                .ThenBy(a => a.SortName ?? a.Name ?? string.Empty, NaturalStringComparer.Instance)
+                .ToList();
+
+            var inProgress = ordered
+                .Select(a => (Item: a, Data: _userDataManager.GetUserData(user, a)))
+                .Where(x => x.Data is not null && !x.Data.Played && x.Data.PlaybackPositionTicks > 0)
+                .OrderByDescending(x => x.Data!.LastPlayedDate ?? DateTime.MinValue)
+                .FirstOrDefault();
+
+            if (inProgress.Item is not null && seenGroups.Add(group.Key))
+            {
+                entries.Add((inProgress.Item, inProgress.Data!.LastPlayedDate ?? inProgress.Item.DateCreated, true));
+                continue;
+            }
+
+            if (ordered.Count > 1)
+            {
+                var lastPlayed = ordered
+                    .Select(a => (Item: a, Data: _userDataManager.GetUserData(user, a)))
+                    .Where(x => x.Data is not null && x.Data.Played)
+                    .OrderByDescending(x => x.Data!.LastPlayedDate ?? DateTime.MinValue)
+                    .FirstOrDefault();
+
+                if (lastPlayed.Item is not null && seenGroups.Add(group.Key))
+                {
+                    var lastIdx = ordered.IndexOf(lastPlayed.Item);
+                    var nextUnplayed = ordered
+                        .Skip(lastIdx + 1)
+                        .FirstOrDefault(a =>
+                        {
+                            var d = _userDataManager.GetUserData(user, a);
+                            return d is null || !d.Played;
+                        });
+                    if (nextUnplayed is not null)
+                    {
+                        entries.Add((nextUnplayed, lastPlayed.Data!.LastPlayedDate ?? lastPlayed.Item.DateCreated, false));
+                    }
+                }
+            }
+        }
+
+        return entries
+            .OrderByDescending(x => x.Activity)
+            .ThenByDescending(x => x.IsInProgress)
             .Select(x => x.Item)
             .Take(limit)
             .ToList();
@@ -483,28 +593,137 @@ public sealed class HomeLayoutController : BaseJellyfinApiController
 
     private List<BaseItem> QueryContinueWatching(User user, int limit)
     {
-        var query = new InternalItemsQuery(user)
+        var entries = new List<(BaseItem Item, DateTime Activity, bool IsInProgress)>();
+        var seenSeriesIds = new HashSet<Guid>();
+
+        // 1. Resumable (in-progress) Movies, Episodes, and Videos take priority (1 card per TV series).
+        var resumable = _libraryManager.GetItemList(new InternalItemsQuery(user)
         {
             Recursive = true,
             IsResumable = true,
             IncludeItemTypes = [BaseItemKind.Movie, BaseItemKind.Episode, BaseItemKind.Video],
             OrderBy = [(ItemSortBy.DatePlayed, SortOrder.Descending)]
-        };
+        });
 
-        return _libraryManager.GetItemList(query).Take(limit).ToList();
-    }
+        foreach (var item in resumable)
+        {
+            if (item is MediaBrowser.Controller.Entities.TV.Episode ep && ep.SeriesId != Guid.Empty)
+            {
+                if (!seenSeriesIds.Add(ep.SeriesId))
+                {
+                    continue;
+                }
+            }
 
-    private List<BaseItem> QueryNextUp(User user, int limit)
-    {
-        var query = new InternalItemsQuery(user)
+            var data = _userDataManager.GetUserData(user, item);
+            entries.Add((item, data?.LastPlayedDate ?? item.DateCreated, true));
+        }
+
+        // 2. Fold Next Up: for recently watched TV series with no in-progress episode, surface the next unwatched episode.
+        var playedEpisodes = _libraryManager.GetItemList(new InternalItemsQuery(user)
         {
             Recursive = true,
+            IsPlayed = true,
             IncludeItemTypes = [BaseItemKind.Episode],
-            IsPlayed = false,
-            OrderBy = [(ItemSortBy.SeriesSortName, SortOrder.Ascending), (ItemSortBy.ParentIndexNumber, SortOrder.Ascending), (ItemSortBy.IndexNumber, SortOrder.Ascending)]
-        };
+            OrderBy = [(ItemSortBy.DatePlayed, SortOrder.Descending)]
+        }).OfType<MediaBrowser.Controller.Entities.TV.Episode>().Take(80);
 
-        return _libraryManager.GetItemList(query).Take(limit).ToList();
+        foreach (var playedEp in playedEpisodes)
+        {
+            if (playedEp.SeriesId == Guid.Empty || !seenSeriesIds.Add(playedEp.SeriesId))
+            {
+                continue;
+            }
+
+            var lastPlayedData = _userDataManager.GetUserData(user, playedEp);
+            var seriesEpisodes = _libraryManager.GetItemList(new InternalItemsQuery(user)
+            {
+                Recursive = true,
+                IncludeItemTypes = [BaseItemKind.Episode],
+                AncestorIds = [playedEp.SeriesId],
+                OrderBy = [(ItemSortBy.ParentIndexNumber, SortOrder.Ascending), (ItemSortBy.IndexNumber, SortOrder.Ascending)]
+            }).OfType<MediaBrowser.Controller.Entities.TV.Episode>().ToList();
+
+            var lastIdx = seriesEpisodes.FindIndex(e => e.Id == playedEp.Id);
+            var nextUnwatched = seriesEpisodes
+                .Skip(lastIdx >= 0 ? lastIdx + 1 : 0)
+                .FirstOrDefault(e =>
+                {
+                    var d = _userDataManager.GetUserData(user, e);
+                    return d is null || !d.Played;
+                });
+
+            if (nextUnwatched is not null)
+            {
+                entries.Add((nextUnwatched, lastPlayedData?.LastPlayedDate ?? playedEp.DateCreated, false));
+            }
+        }
+
+        return entries
+            .OrderByDescending(x => x.Activity)
+            .ThenByDescending(x => x.IsInProgress)
+            .Select(x => x.Item)
+            .Take(limit)
+            .ToList();
+    }
+
+    private static string GetBookGroupKey(BaseItem item)
+    {
+        if (item is MediaBrowser.Controller.Entities.Book book && !string.IsNullOrWhiteSpace(book.SeriesName))
+        {
+            return $"series:{book.SeriesName.Trim()}";
+        }
+
+        return item.ParentId != Guid.Empty ? $"parent:{item.ParentId:N}" : $"item:{item.Id:N}";
+    }
+
+    private sealed class NaturalStringComparer : IComparer<string>
+    {
+        public static readonly NaturalStringComparer Instance = new();
+
+        public int Compare(string? x, string? y)
+        {
+            var a = x ?? string.Empty;
+            var b = y ?? string.Empty;
+            int ia = 0, ib = 0;
+
+            while (ia < a.Length && ib < b.Length)
+            {
+                if (char.IsDigit(a[ia]) && char.IsDigit(b[ib]))
+                {
+                    var startA = ia;
+                    while (ia < a.Length && char.IsDigit(a[ia])) ia++;
+                    var startB = ib;
+                    while (ib < b.Length && char.IsDigit(b[ib])) ib++;
+
+                    var numA = a[startA..ia].TrimStart('0');
+                    var numB = b[startB..ib].TrimStart('0');
+                    if (numA.Length != numB.Length)
+                    {
+                        return numA.Length.CompareTo(numB.Length);
+                    }
+
+                    var cmp = string.CompareOrdinal(numA, numB);
+                    if (cmp != 0)
+                    {
+                        return cmp;
+                    }
+                }
+                else
+                {
+                    var cmp = char.ToUpperInvariant(a[ia]).CompareTo(char.ToUpperInvariant(b[ib]));
+                    if (cmp != 0)
+                    {
+                        return cmp;
+                    }
+
+                    ia++;
+                    ib++;
+                }
+            }
+
+            return a.Length.CompareTo(b.Length);
+        }
     }
 
     private static BaseItemKind[] ResolveItemTypes(string? mediaFilter)

@@ -36,5 +36,8 @@ public enum HomeCarouselKind
     Playlists = 9,
 
     /// <summary>In-progress or recently read books, comics, and manga.</summary>
-    ContinueReading = 10
+    ContinueReading = 10,
+
+    /// <summary>In-progress audiobooks and music with folded next-chapter support.</summary>
+    ContinueListening = 11
 }

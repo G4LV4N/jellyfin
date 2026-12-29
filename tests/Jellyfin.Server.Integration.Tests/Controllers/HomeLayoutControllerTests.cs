@@ -190,7 +190,8 @@ public sealed class HomeLayoutControllerTests : IClassFixture<JellyfinApplicatio
         var otherLayout = await otherLayoutRes.Content.ReadFromJsonAsync<HomeLayoutDto>(_jsonOptions, ct);
         Assert.NotNull(otherLayout);
         Assert.False(otherLayout!.HasCustomLayout);
-        Assert.Equal(4, otherLayout.Sections.Count);
+        Assert.Equal(3, otherLayout.Sections.Count);
+        Assert.DoesNotContain(otherLayout.Sections, s => s.Kind == HomeCarouselKind.NextUp);
 
         // Reset restores defaults for admin
         using var resetRes = await adminClient.PostAsync("HomeLayout/Reset", null, ct);
@@ -198,7 +199,8 @@ public sealed class HomeLayoutControllerTests : IClassFixture<JellyfinApplicatio
         var resetLayout = await resetRes.Content.ReadFromJsonAsync<HomeLayoutDto>(_jsonOptions, ct);
         Assert.NotNull(resetLayout);
         Assert.False(resetLayout!.HasCustomLayout);
-        Assert.Equal(4, resetLayout.Sections.Count);
+        Assert.Equal(3, resetLayout.Sections.Count);
+        Assert.DoesNotContain(resetLayout.Sections, s => s.Kind == HomeCarouselKind.NextUp);
     }
 
     [Fact]

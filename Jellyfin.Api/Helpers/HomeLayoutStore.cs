@@ -65,20 +65,11 @@ public static class HomeLayoutStore
             },
             new HomeSectionConfigDto
             {
-                Id = "default-next-up",
-                Kind = HomeCarouselKind.NextUp,
-                Title = "Next Up",
-                Visible = true,
-                Order = 2,
-                Limit = DefaultLimit
-            },
-            new HomeSectionConfigDto
-            {
                 Id = "default-latest",
                 Kind = HomeCarouselKind.LatestAdded,
                 Title = "Latest Added",
                 Visible = true,
-                Order = 3,
+                Order = 2,
                 Limit = DefaultLimit
             }
         ];
@@ -218,12 +209,42 @@ public static class HomeLayoutStore
     {
         var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var result = new List<HomeSectionConfigDto>(sections.Count);
+        var hasContinueWatching = sections.Any(s => s is not null && s.Kind == HomeCarouselKind.ContinueWatching);
+        var insertedContinueWatching = false;
 
         for (var i = 0; i < sections.Count; i++)
         {
             var s = sections[i];
             if (s is null)
             {
+                continue;
+            }
+
+            // Migrate legacy standalone NextUp rows out cleanly while preserving user order.
+            if (s.Kind == HomeCarouselKind.NextUp)
+            {
+                if (!hasContinueWatching && !insertedContinueWatching)
+                {
+                    insertedContinueWatching = true;
+                    hasContinueWatching = true;
+                    var migratedId = "default-continue-watching";
+                    if (!seenIds.Add(migratedId))
+                    {
+                        migratedId = $"{migratedId}-{i}";
+                        seenIds.Add(migratedId);
+                    }
+
+                    result.Add(new HomeSectionConfigDto
+                    {
+                        Id = migratedId,
+                        Kind = HomeCarouselKind.ContinueWatching,
+                        Title = "Continue Watching",
+                        Visible = true,
+                        Order = result.Count,
+                        Limit = Math.Clamp(s.Limit <= 0 ? DefaultLimit : s.Limit, MinLimit, MaxLimit)
+                    });
+                }
+
                 continue;
             }
 
@@ -243,7 +264,7 @@ public static class HomeLayoutStore
                 Kind = Enum.IsDefined(s.Kind) ? s.Kind : HomeCarouselKind.LatestAdded,
                 Title = string.IsNullOrWhiteSpace(s.Title) ? GetDefaultTitle(s.Kind) : s.Title.Trim(),
                 Visible = s.Visible,
-                Order = i,
+                Order = result.Count,
                 Limit = Math.Clamp(s.Limit <= 0 ? DefaultLimit : s.Limit, MinLimit, MaxLimit),
                 LibraryId = s.LibraryId,
                 Genre = string.IsNullOrWhiteSpace(s.Genre) ? null : s.Genre.Trim(),
@@ -329,6 +350,7 @@ public static class HomeLayoutStore
         HomeCarouselKind.Collections => "Collections",
         HomeCarouselKind.Playlists => "Playlists",
         HomeCarouselKind.ContinueReading => "Continue Reading",
+        HomeCarouselKind.ContinueListening => "Continue Listening",
         _ => "Home Section"
     };
 }

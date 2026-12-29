@@ -275,8 +275,8 @@ public sealed class HomeLayoutController : BaseJellyfinApiController
             HomeCarouselKind.ContinueReading => QueryContinueReadingCarousel(user, section, limit),
             HomeCarouselKind.ContinueListening => QueryContinueListeningCarousel(user, section, limit),
             HomeCarouselKind.LatestAdded => QueryLatestAdded(user, section, limit),
-            HomeCarouselKind.ContinueWatching => QueryContinueWatching(user, limit),
-            HomeCarouselKind.NextUp => QueryContinueWatching(user, limit),
+            HomeCarouselKind.ContinueWatching => QueryContinueWatching(user, section, limit),
+            HomeCarouselKind.NextUp => QueryContinueWatching(user, section, limit),
             HomeCarouselKind.MyMedia => _userViewManager.GetUserViews(new UserViewQuery { User = user, IncludeHidden = false }).Cast<BaseItem>().ToList(),
             _ => []
         };
@@ -591,7 +591,7 @@ public sealed class HomeLayoutController : BaseJellyfinApiController
         return _libraryManager.GetItemList(query).Take(limit).ToList();
     }
 
-    private List<BaseItem> QueryContinueWatching(User user, int limit)
+    private List<BaseItem> QueryContinueWatching(User user, HomeSectionConfigDto section, int limit)
     {
         var entries = new List<(BaseItem Item, DateTime Activity, bool IsInProgress)>();
         var seenSeriesIds = new HashSet<Guid>();
@@ -601,6 +601,7 @@ public sealed class HomeLayoutController : BaseJellyfinApiController
         {
             Recursive = true,
             IsResumable = true,
+            ParentId = section.LibraryId ?? Guid.Empty,
             IncludeItemTypes = [BaseItemKind.Movie, BaseItemKind.Episode, BaseItemKind.Video],
             OrderBy = [(ItemSortBy.DatePlayed, SortOrder.Descending)]
         });
@@ -624,6 +625,7 @@ public sealed class HomeLayoutController : BaseJellyfinApiController
         {
             Recursive = true,
             IsPlayed = true,
+            ParentId = section.LibraryId ?? Guid.Empty,
             IncludeItemTypes = [BaseItemKind.Episode],
             OrderBy = [(ItemSortBy.DatePlayed, SortOrder.Descending)]
         }).OfType<MediaBrowser.Controller.Entities.TV.Episode>().Take(80);

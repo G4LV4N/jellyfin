@@ -12,11 +12,13 @@ using Jellyfin.Database.Implementations.Entities;
 using Jellyfin.Extensions.Json;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Controller.Entities;
+using MediaBrowser.Controller.Entities.Audio;
 using MediaBrowser.Controller.Entities.Movies;
 using MediaBrowser.Controller.Entities.TV;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Playlists;
 using MediaBrowser.Model.Dto;
+using MediaBrowser.Model.Entities;
 using MediaBrowser.Model.HomeLayout;
 using MediaBrowser.Model.Querying;
 using Microsoft.EntityFrameworkCore;
@@ -452,5 +454,319 @@ public sealed class HomeLayoutControllerTests : IClassFixture<JellyfinApplicatio
         var eps = await epRes.Content.ReadFromJsonAsync<QueryResult<BaseItemDto>>(_jsonOptions, ct);
         Assert.NotNull(eps);
         Assert.Contains(eps!.Items, i => i.Name == episodeName);
+    }
+
+    [Fact]
+    public async Task HomeLayout_NextUpMigration_PreservesContinueSections_WithoutDuplicates()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var adminClient = _factory.CreateClient();
+        var adminToken = _adminToken ??= await AuthHelper.CompleteStartupAsync(adminClient);
+        adminClient.DefaultRequestHeaders.AddAuthHeader(adminToken);
+
+        // Case 1: layout has NextUp, ContinueReading, ContinueListening (no ContinueWatching)
+        var layoutWithNextUp = new HomeLayoutDto
+        {
+            Version = 1,
+            Sections =
+            [
+                new HomeSectionConfigDto { Id = "s-nu", Kind = HomeCarouselKind.NextUp, Title = "Next Up", Visible = true, Order = 0, Limit = 12 },
+                new HomeSectionConfigDto { Id = "s-cr", Kind = HomeCarouselKind.ContinueReading, Title = "Continue Reading", Visible = true, Order = 1, Limit = 12 },
+                new HomeSectionConfigDto { Id = "s-cl", Kind = HomeCarouselKind.ContinueListening, Title = "Continue Listening", Visible = true, Order = 2, Limit = 12 }
+            ]
+        };
+
+        using var put1 = await adminClient.PutAsJsonAsync("HomeLayout", layoutWithNextUp, _jsonOptions, ct);
+        Assert.Equal(HttpStatusCode.OK, put1.StatusCode);
+        var migrated1 = await put1.Content.ReadFromJsonAsync<HomeLayoutDto>(_jsonOptions, ct);
+        Assert.NotNull(migrated1);
+        Assert.DoesNotContain(migrated1!.Sections, s => s.Kind == HomeCarouselKind.NextUp);
+        Assert.Equal(
+            [HomeCarouselKind.ContinueWatching, HomeCarouselKind.ContinueReading, HomeCarouselKind.ContinueListening],
+            migrated1.Sections.Select(s => s.Kind).ToArray());
+
+        // Case 2: layout already has ContinueWatching AND NextUp — must not duplicate ContinueWatching
+        var layoutWithBoth = new HomeLayoutDto
+        {
+            Version = 1,
+            Sections =
+            [
+                new HomeSectionConfigDto { Id = "s-cw", Kind = HomeCarouselKind.ContinueWatching, Title = "Continue Watching", Visible = true, Order = 0, Limit = 12 },
+                new HomeSectionConfigDto { Id = "s-nu", Kind = HomeCarouselKind.NextUp, Title = "Next Up", Visible = true, Order = 1, Limit = 12 },
+                new HomeSectionConfigDto { Id = "s-cr", Kind = HomeCarouselKind.ContinueReading, Title = "Continue Reading", Visible = true, Order = 2, Limit = 12 },
+                new HomeSectionConfigDto { Id = "s-cl", Kind = HomeCarouselKind.ContinueListening, Title = "Continue Listening", Visible = true, Order = 3, Limit = 12 }
+            ]
+        };
+
+        using var put2 = await adminClient.PutAsJsonAsync("HomeLayout", layoutWithBoth, _jsonOptions, ct);
+        Assert.Equal(HttpStatusCode.OK, put2.StatusCode);
+        var migrated2 = await put2.Content.ReadFromJsonAsync<HomeLayoutDto>(_jsonOptions, ct);
+        Assert.NotNull(migrated2);
+        Assert.DoesNotContain(migrated2!.Sections, s => s.Kind == HomeCarouselKind.NextUp);
+        Assert.Equal(1, migrated2.Sections.Count(s => s.Kind == HomeCarouselKind.ContinueWatching));
+        Assert.Equal(
+            [HomeCarouselKind.ContinueWatching, HomeCarouselKind.ContinueReading, HomeCarouselKind.ContinueListening],
+            migrated2.Sections.Select(s => s.Kind).ToArray());
+
+        // Reset cleanly
+        using var resetRes = await adminClient.PostAsync("HomeLayout/Reset", null, ct);
+        Assert.Equal(HttpStatusCode.OK, resetRes.StatusCode);
+    }
+
+    [Fact]
+    public async Task HomeLayout_FoldedContinueWatchingReadingListening_ReturnInProgressAndNextUp_NoDuplicates()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var adminClient = _factory.CreateClient();
+        var adminToken = _adminToken ??= await AuthHelper.CompleteStartupAsync(adminClient);
+        adminClient.DefaultRequestHeaders.AddAuthHeader(adminToken);
+
+        var libraryManager = _factory.Services.GetRequiredService<ILibraryManager>();
+        var userManager = _factory.Services.GetRequiredService<IUserManager>();
+        var userDataManager = _factory.Services.GetRequiredService<IUserDataManager>();
+        var adminDto = await AuthHelper.GetUserDtoAsync(adminClient);
+        var adminUser = userManager.GetUserById(adminDto.Id)!;
+        var suffix = Guid.NewGuid().ToString("N")[..8];
+
+        // --- VIDEO: Series A (Ep1 in progress + Ep2 unplayed -> only Ep1), Series B (Ep1 played + Ep2 unplayed -> Ep2) ---
+        var showA = new Series
+        {
+            Id = Guid.NewGuid(),
+            Name = $"CWShowA-{suffix}",
+            Path = $"/test-cw/{suffix}-showA",
+            PresentationUniqueKey = Guid.NewGuid().ToString("N"),
+            ParentId = libraryManager.RootFolder.Id
+        };
+        showA.SetParent(libraryManager.RootFolder);
+        libraryManager.CreateItem(showA, libraryManager.RootFolder);
+
+        var showAEp1 = new Episode
+        {
+            Id = Guid.NewGuid(),
+            Name = $"CWShowA-E1-{suffix}",
+            Path = $"/test-cw/{suffix}-showA/e1.mkv",
+            PresentationUniqueKey = Guid.NewGuid().ToString("N"),
+            SeriesId = showA.Id,
+            SeriesName = showA.Name,
+            ParentIndexNumber = 1,
+            IndexNumber = 1,
+            RunTimeTicks = 1000L * TimeSpan.TicksPerSecond,
+            ParentId = showA.Id
+        };
+        showAEp1.SetParent(showA);
+        libraryManager.CreateItem(showAEp1, showA);
+
+        var showAEp2 = new Episode
+        {
+            Id = Guid.NewGuid(),
+            Name = $"CWShowA-E2-{suffix}",
+            Path = $"/test-cw/{suffix}-showA/e2.mkv",
+            PresentationUniqueKey = Guid.NewGuid().ToString("N"),
+            SeriesId = showA.Id,
+            SeriesName = showA.Name,
+            ParentIndexNumber = 1,
+            IndexNumber = 2,
+            RunTimeTicks = 1000L * TimeSpan.TicksPerSecond,
+            ParentId = showA.Id
+        };
+        showAEp2.SetParent(showA);
+        libraryManager.CreateItem(showAEp2, showA);
+
+        var showAEp1Data = userDataManager.GetUserData(adminUser, showAEp1)!;
+        showAEp1Data.PlaybackPositionTicks = 300L * TimeSpan.TicksPerSecond; // 30%
+        showAEp1Data.LastPlayedDate = DateTime.UtcNow.AddMinutes(-2);
+        userDataManager.SaveUserData(adminUser, showAEp1, showAEp1Data, UserDataSaveReason.PlaybackProgress, ct);
+
+        var showB = new Series
+        {
+            Id = Guid.NewGuid(),
+            Name = $"CWShowB-{suffix}",
+            Path = $"/test-cw/{suffix}-showB",
+            PresentationUniqueKey = Guid.NewGuid().ToString("N"),
+            ParentId = libraryManager.RootFolder.Id
+        };
+        showB.SetParent(libraryManager.RootFolder);
+        libraryManager.CreateItem(showB, libraryManager.RootFolder);
+
+        var showBEp1 = new Episode
+        {
+            Id = Guid.NewGuid(),
+            Name = $"CWShowB-E1-{suffix}",
+            Path = $"/test-cw/{suffix}-showB/e1.mkv",
+            PresentationUniqueKey = Guid.NewGuid().ToString("N"),
+            SeriesId = showB.Id,
+            SeriesName = showB.Name,
+            ParentIndexNumber = 1,
+            IndexNumber = 1,
+            RunTimeTicks = 1000L * TimeSpan.TicksPerSecond,
+            ParentId = showB.Id
+        };
+        showBEp1.SetParent(showB);
+        libraryManager.CreateItem(showBEp1, showB);
+
+        var showBEp2 = new Episode
+        {
+            Id = Guid.NewGuid(),
+            Name = $"CWShowB-E2-{suffix}",
+            Path = $"/test-cw/{suffix}-showB/e2.mkv",
+            PresentationUniqueKey = Guid.NewGuid().ToString("N"),
+            SeriesId = showB.Id,
+            SeriesName = showB.Name,
+            ParentIndexNumber = 1,
+            IndexNumber = 2,
+            RunTimeTicks = 1000L * TimeSpan.TicksPerSecond,
+            ParentId = showB.Id
+        };
+        showBEp2.SetParent(showB);
+        libraryManager.CreateItem(showBEp2, showB);
+
+        var showBEp1Data = userDataManager.GetUserData(adminUser, showBEp1)!;
+        showBEp1Data.Played = true;
+        showBEp1Data.PlaybackPositionTicks = 0;
+        showBEp1Data.LastPlayedDate = DateTime.UtcNow.AddMinutes(-1);
+        userDataManager.SaveUserData(adminUser, showBEp1, showBEp1Data, UserDataSaveReason.TogglePlayed, ct);
+
+        // --- BOOKS: Series A (Vol 1 in progress), Series B (Vol 1 read -> Vol 2 next) ---
+        var bookA1 = new Book
+        {
+            Id = Guid.NewGuid(),
+            Name = $"CRBookA-1-{suffix}",
+            Path = $"/test-cr/{suffix}-bookA/v1.cbz",
+            PresentationUniqueKey = Guid.NewGuid().ToString("N"),
+            SeriesName = $"CRSeriesA-{suffix}",
+            IndexNumber = 1,
+            ParentId = libraryManager.RootFolder.Id
+        };
+        bookA1.SetParent(libraryManager.RootFolder);
+        libraryManager.CreateItem(bookA1, libraryManager.RootFolder);
+
+        var bookA1Data = userDataManager.GetUserData(adminUser, bookA1)!;
+        bookA1Data.PlaybackPositionTicks = 50_000L; // page 5
+        bookA1Data.LastPlayedDate = DateTime.UtcNow.AddMinutes(-2);
+        userDataManager.SaveUserData(adminUser, bookA1, bookA1Data, UserDataSaveReason.PlaybackProgress, ct);
+
+        var bookB1 = new Book
+        {
+            Id = Guid.NewGuid(),
+            Name = $"CRBookB-1-{suffix}",
+            Path = $"/test-cr/{suffix}-bookB/v1.cbz",
+            PresentationUniqueKey = Guid.NewGuid().ToString("N"),
+            SeriesName = $"CRSeriesB-{suffix}",
+            IndexNumber = 1,
+            ParentId = libraryManager.RootFolder.Id
+        };
+        bookB1.SetParent(libraryManager.RootFolder);
+        libraryManager.CreateItem(bookB1, libraryManager.RootFolder);
+
+        var bookB2 = new Book
+        {
+            Id = Guid.NewGuid(),
+            Name = $"CRBookB-2-{suffix}",
+            Path = $"/test-cr/{suffix}-bookB/v2.cbz",
+            PresentationUniqueKey = Guid.NewGuid().ToString("N"),
+            SeriesName = $"CRSeriesB-{suffix}",
+            IndexNumber = 2,
+            ParentId = libraryManager.RootFolder.Id
+        };
+        bookB2.SetParent(libraryManager.RootFolder);
+        libraryManager.CreateItem(bookB2, libraryManager.RootFolder);
+
+        var bookB1Data = userDataManager.GetUserData(adminUser, bookB1)!;
+        bookB1Data.Played = true;
+        bookB1Data.PlaybackPositionTicks = 0;
+        bookB1Data.LastPlayedDate = DateTime.UtcNow.AddMinutes(-1);
+        userDataManager.SaveUserData(adminUser, bookB1, bookB1Data, UserDataSaveReason.TogglePlayed, ct);
+
+        // --- AUDIO: Album A (Track 1 played -> Track 2 next), Audiobook B (in progress) ---
+        var albumA = new MusicAlbum
+        {
+            Id = Guid.NewGuid(),
+            Name = $"CLAlbumA-{suffix}",
+            Path = $"/test-cl/{suffix}-albumA",
+            PresentationUniqueKey = Guid.NewGuid().ToString("N"),
+            ParentId = libraryManager.RootFolder.Id
+        };
+        albumA.SetParent(libraryManager.RootFolder);
+        libraryManager.CreateItem(albumA, libraryManager.RootFolder);
+
+        var trackA1 = new MediaBrowser.Controller.Entities.Audio.Audio
+        {
+            Id = Guid.NewGuid(),
+            Name = $"CLTrackA-1-{suffix}",
+            Path = $"/test-cl/{suffix}-albumA/01.mp3",
+            PresentationUniqueKey = Guid.NewGuid().ToString("N"),
+            IndexNumber = 1,
+            RunTimeTicks = 200L * TimeSpan.TicksPerSecond,
+            ParentId = albumA.Id
+        };
+        trackA1.SetParent(albumA);
+        libraryManager.CreateItem(trackA1, albumA);
+
+        var trackA2 = new MediaBrowser.Controller.Entities.Audio.Audio
+        {
+            Id = Guid.NewGuid(),
+            Name = $"CLTrackA-2-{suffix}",
+            Path = $"/test-cl/{suffix}-albumA/02.mp3",
+            PresentationUniqueKey = Guid.NewGuid().ToString("N"),
+            IndexNumber = 2,
+            RunTimeTicks = 200L * TimeSpan.TicksPerSecond,
+            ParentId = albumA.Id
+        };
+        trackA2.SetParent(albumA);
+        libraryManager.CreateItem(trackA2, albumA);
+
+        var trackA1Data = userDataManager.GetUserData(adminUser, trackA1)!;
+        trackA1Data.Played = true;
+        trackA1Data.PlaybackPositionTicks = 0;
+        trackA1Data.LastPlayedDate = DateTime.UtcNow.AddMinutes(-1);
+        userDataManager.SaveUserData(adminUser, trackA1, trackA1Data, UserDataSaveReason.TogglePlayed, ct);
+
+        var audioBookB = new AudioBook
+        {
+            Id = Guid.NewGuid(),
+            Name = $"CLAudioBookB-{suffix}",
+            Path = $"/test-cl/{suffix}-ab/book.m4b",
+            PresentationUniqueKey = Guid.NewGuid().ToString("N"),
+            RunTimeTicks = 3600L * TimeSpan.TicksPerSecond,
+            ParentId = libraryManager.RootFolder.Id
+        };
+        audioBookB.SetParent(libraryManager.RootFolder);
+        libraryManager.CreateItem(audioBookB, libraryManager.RootFolder);
+
+        var audioBookBData = userDataManager.GetUserData(adminUser, audioBookB)!;
+        audioBookBData.PlaybackPositionTicks = 600L * TimeSpan.TicksPerSecond;
+        audioBookBData.LastPlayedDate = DateTime.UtcNow.AddMinutes(-2);
+        userDataManager.SaveUserData(adminUser, audioBookB, audioBookBData, UserDataSaveReason.PlaybackProgress, ct);
+
+        // Verify ContinueWatching
+        using var cwRes = await adminClient.GetAsync($"HomeLayout/Query?kind=ContinueWatching&limit=30&libraryId={libraryManager.RootFolder.Id:N}", ct);
+        Assert.Equal(HttpStatusCode.OK, cwRes.StatusCode);
+        var cwResult = await cwRes.Content.ReadFromJsonAsync<QueryResult<BaseItemDto>>(_jsonOptions, ct);
+        Assert.NotNull(cwResult);
+        var cwNames = cwResult!.Items.Select(i => i.Name).Where(n => n is not null && n.Contains(suffix, StringComparison.Ordinal)).ToList();
+        Assert.Contains(showAEp1.Name, cwNames);
+        Assert.DoesNotContain(showAEp2.Name, cwNames);
+        Assert.Contains(showBEp2.Name, cwNames);
+        Assert.DoesNotContain(showBEp1.Name, cwNames);
+
+        // Verify ContinueReading
+        using var crRes = await adminClient.GetAsync($"HomeLayout/Query?kind=ContinueReading&limit=30&libraryId={libraryManager.RootFolder.Id:N}", ct);
+        Assert.Equal(HttpStatusCode.OK, crRes.StatusCode);
+        var crResult = await crRes.Content.ReadFromJsonAsync<QueryResult<BaseItemDto>>(_jsonOptions, ct);
+        Assert.NotNull(crResult);
+        var crNames = crResult!.Items.Select(i => i.Name).Where(n => n is not null && n.Contains(suffix, StringComparison.Ordinal)).ToList();
+        Assert.Contains(bookA1.Name, crNames);
+        Assert.Contains(bookB2.Name, crNames);
+        Assert.DoesNotContain(bookB1.Name, crNames);
+
+        // Verify ContinueListening
+        using var clRes = await adminClient.GetAsync($"HomeLayout/Query?kind=ContinueListening&limit=30&libraryId={libraryManager.RootFolder.Id:N}", ct);
+        Assert.Equal(HttpStatusCode.OK, clRes.StatusCode);
+        var clResult = await clRes.Content.ReadFromJsonAsync<QueryResult<BaseItemDto>>(_jsonOptions, ct);
+        Assert.NotNull(clResult);
+        var clNames = clResult!.Items.Select(i => i.Name).Where(n => n is not null && n.Contains(suffix, StringComparison.Ordinal)).ToList();
+        Assert.Contains(audioBookB.Name, clNames);
+        Assert.Contains(trackA2.Name, clNames);
+        Assert.DoesNotContain(trackA1.Name, clNames);
     }
 }
